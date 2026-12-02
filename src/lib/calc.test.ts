@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { calculateBill, formatRM } from "./calc";
+import type { Bill, BillClaim, BillItem, BillParticipant } from "./types";
+
+function makeBill(overrides: Partial<Bill> = {}): Bill {
+  return {
+    id: "b1",
+    restaurantName: "Restoran Pelita Nasi Kandar",
+    hostName: "Amin",
+    duitnowQrDataUrl: "",
+    bankName: "",
+    bankAccountNo: "",
+    serviceChargeBps: 0,
+    sstBps: 0,
+    createdAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeItem(overrides: Partial<BillItem> = {}): BillItem {
+  return {
+    id: "i1",
+    billId: "b1",
+    name: "Item",
+    qty: 1,
+    totalPriceSen: 1000,
+    isShared: false,
+    sortOrder: 0,
+    ...overrides,
+  };
+}
+
+function makeParticipant(overrides: Partial<BillParticipant> = {}): BillParticipant {
+  return {
+    id: "p1",
+    billId: "b1",
+    name: "Amin",
+    isPaid: false,
+    createdAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeClaim(overrides: Partial<BillClaim> = {}): BillClaim {
+  return { id: "c1", billId: "b1", itemId: "i1", participantId: "p1", qtyClaimed: 1, ...overrides };
+}
+
+test("formatRM formats integer sen", () => {
+  assert.equal(formatRM(1465), "RM 14.65");
+  assert.equal(formatRM(0), "RM 0.00");
+  assert.equal(formatRM(5), "RM 0.05");
+});
+
+test("single item claim: full amount to one participant", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Roti Canai", totalPriceSen: 250 })];
+  const participants = [makeParticipant({ id: "p1", name: "Amin" })];
+  const claims = [makeClaim({ participantId: "p1", itemId: "i1", qtyClaimed: 1 })];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.participants[0].subtotalSen, 250);
+  assert.equal(calc.participants[0].totalSen, 250);
+  assert.equal(calc.claimedTotalSen, 250);
+  assert.equal(calc.unclaimedTotalSen, 0);
+  assert.equal(calc.items[0].claimedQty, 1);
+  assert.equal(calc.items[0].remainingQty, 0);
+});
+
+test("multi-qty item (3x Teh Tarik): partial and full claims", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Teh Tarik", qty: 3, totalPriceSen: 900 })];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }),
+    makeParticipant({ id: "p2", name: "Hakim" }),
+  ];
+
+  // Partial: Amin 1 of 3, Hakim 2 of 3 -> fully claimed, 300 sen per unit.
+  const partialClaims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p2", qtyClaimed: 2 }),
+  ];
+  let calc = calculateBill(bill, items, participants, partialClaims);
+  assert.equal(calc.participants[0].subtotalSen, 300);
+  assert.equal(calc.participants[1].subtotalSen, 600);
+  assert.equal(calc.items[0].claimedQty, 3);
+  assert.equal(calc.items[0].remainingQty, 0);
+  assert.equal(calc.unclaimedTotalSen, 0);
+
+  // Only Amin claims 2 of 3 -> 1 unit (300 sen) left unclaimed.
+  const oneClaim = [makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 2 })];
+  calc = calculateBill(bill, items, participants, oneClaim);
+  assert.equal(calc.participants[0].subtotalSen, 600);
+  assert.equal(calc.items[0].claimedQty, 2);
+  assert.equal(calc.items[0].remainingQty, 1);
+  assert.equal(calc.unclaimedTotalSen, 300);
+});
+
+test("multi-qty odd sen: unit leftovers allocated deterministically", () => {
+  // 3x item at total 1000 sen -> floor unit 333, first unit carries the extra 1 sen.
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", qty: 3, totalPriceSen: 1000 })];
+  const participants = [
+    makeParticipant({ id: "p1" }),
+    makeParticipant({ id: "p2" }),
+    makeParticipant({ id: "p3" }),
+  ];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p2", qtyClaimed: 1 }),
+    makeClaim({ id: "c3", itemId: "i1", participantId: "p3", qtyClaimed: 1 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.deepEqual(
+    calc.participants.map((p) => p.subtotalSen).sort(),
+    [333, 333, 334],
+  );
+  assert.equal(calc.claimedTotalSen, 1000);
+});
+
+test("3-way kongsi odd-sen split (1000 / 3) sums back to exactly 1000", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Telur Dadar", qty: 1, totalPriceSen: 1000, isShared: true })];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }),
+    makeParticipant({ id: "p2", name: "Hakim" }),
+    makeParticipant({ id: "p3", name: "Zul" }),
+  ];
+  const claims = participants.map((p, i) =>
+    makeClaim({ id: `c${i}`, itemId: "i1", participantId: p.id, qtyClaimed: 1 }),
+  );
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.deepEqual(
+    calc.participants.map((p) => p.subtotalSen).sort(),
+    [333, 333, 334],
+  );
+  const sum = calc.participants.reduce((a, b) => a + b.subtotalSen, 0);
+  assert.equal(sum, 1000);
+  assert.equal(calc.unclaimedTotalSen, 0);
+});
+
+test("qty===1 item auto-kongsi when 2 people claim it", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Roti Canai", qty: 1, totalPriceSen: 250 })];
+  const participants = [makeParticipant({ id: "p1" }), makeParticipant({ id: "p2" })];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p2", qtyClaimed: 1 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.deepEqual(calc.participants.map((p) => p.subtotalSen), [125, 125]);
+  assert.equal(calc.unclaimedTotalSen, 0);
+});
+
+test("proportional 10% service charge + 6% SST per participant", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
+  const items = [
+    makeItem({ id: "i1", name: "Nasi Kandar Ayam Goreng", qty: 2, totalPriceSen: 2400, sortOrder: 0 }),
+    makeItem({ id: "i2", name: "Teh Tarik", qty: 3, totalPriceSen: 900, sortOrder: 1 }),
+  ];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }),
+    makeParticipant({ id: "p2", name: "Hakim" }),
+  ];
+  // Amin: both nasi kandar (2400) ; Hakim: all 3 teh tarik (900).
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 2 }),
+    makeClaim({ id: "c2", itemId: "i2", participantId: "p2", qtyClaimed: 3 }),
+  ];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  // Amin: 2400 + 240 SC + 144 SST = 2784
+  assert.equal(calc.participants[0].subtotalSen, 2400);
+  assert.equal(calc.participants[0].serviceChargeSen, 240);
+  assert.equal(calc.participants[0].sstSen, 144);
+  assert.equal(calc.participants[0].totalSen, 2784);
+  // Hakim: 900 + 90 SC + 54 SST = 1044
+  assert.equal(calc.participants[1].subtotalSen, 900);
+  assert.equal(calc.participants[1].serviceChargeSen, 90);
+  assert.equal(calc.participants[1].sstSen, 54);
+  assert.equal(calc.participants[1].totalSen, 1044);
+  // Grand total: 3300 + 330 + 198 = 3828
+  assert.equal(calc.itemsSubtotalSen, 3300);
+  assert.equal(calc.serviceChargeTotalSen, 330);
+  assert.equal(calc.sstTotalSen, 198);
+  assert.equal(calc.grandTotalSen, 3828);
+});
+
+test("unclaimed items and unclaimedTotalSen", () => {
+  const bill = makeBill();
+  const items = [
+    makeItem({ id: "i1", name: "Nasi Kandar", qty: 2, totalPriceSen: 2400, sortOrder: 0 }),
+    makeItem({ id: "i2", name: "Kangkung Belacan", totalPriceSen: 800, isShared: true, sortOrder: 1 }),
+    makeItem({ id: "i3", name: "Roti Canai", totalPriceSen: 250, sortOrder: 2 }),
+  ];
+  const participants = [makeParticipant({ id: "p1", name: "Amin" })];
+  // Amin: 1 of 2 nasi kandar + the shared kangkung; roti canai untouched.
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i2", participantId: "p1", qtyClaimed: 1 }),
+  ];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.participants[0].subtotalSen, 1200 + 800);
+  // Unclaimed: 1 nasi kandar (1200) + roti canai (250) = 1450
+  assert.equal(calc.items[0].unclaimedSen, 1200);
+  assert.equal(calc.items[1].unclaimedSen, 0);
+  assert.equal(calc.items[2].unclaimedSen, 250);
+  assert.equal(calc.items[2].claimedQty, 0);
+  assert.equal(calc.items[2].remainingQty, 1);
+  assert.equal(calc.unclaimedTotalSen, 1450);
+  assert.equal(calc.itemsSubtotalSen, 3450);
+  assert.equal(calc.grandTotalSen, 3450);
+});
+
+test("ignores claims for unknown items or participants", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", totalPriceSen: 500 })];
+  const participants = [makeParticipant({ id: "p1" })];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "nope", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "ghost", qtyClaimed: 1 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.claimedTotalSen, 0);
+  assert.equal(calc.unclaimedTotalSen, 500);
+});
+
+test("claims with qtyClaimed 0 or 1 are ignored", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Nasi Kandar", qty: 2, totalPriceSen: 2400 })];
+  const participants = [makeParticipant({ id: "p1" })];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 0 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  // Same participant claiming twice: merged, 1 unit = 1200 sen.
+  assert.equal(calc.participants[0].subtotalSen, 1200);
+  assert.equal(calc.items[0].claimedQty, 1);
+});
+test("no claims at all: everything unclaimed", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
+  const items = [makeItem({ id: "i1", qty: 3, totalPriceSen: 900 })];
+  const participants = [makeParticipant({ id: "p1" })];
+  const calc = calculateBill(bill, items, participants, []);
+  assert.equal(calc.claimedTotalSen, 0);
+  assert.equal(calc.unclaimedTotalSen, 900);
+  assert.equal(calc.participants[0].totalSen, 0);
+  // Grand total still includes SC + SST on the full bill.
+  assert.equal(calc.grandTotalSen, 900 + 90 + 54);
+});
