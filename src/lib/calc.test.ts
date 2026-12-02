@@ -301,6 +301,26 @@ test("shared item with 2+ claimers shows full claimedQty and zero remaining", ()
   assert.equal(calc.items[0].remainingQty, 0);
 });
 
+test("partial claim pays only proportional SC/SST (1 person claims RM 10 of RM 50 bill)", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
+  const items = [makeItem({ id: "i1", name: "Big Bill", qty: 5, totalPriceSen: 5000 })];
+  const participants = [makeParticipant({ id: "p1", name: "Amin" })];
+  // Amin claims only 1 of 5 units (RM 10.00 out of RM 50.00).
+  const claims = [makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 })];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  // SC 10% of RM 50 = RM 5.00, SST 6% = RM 3.00. Amin's 1/5 share: RM 1.00 + RM 0.60.
+  assert.equal(calc.participants[0].subtotalSen, 1000);
+  assert.equal(calc.participants[0].serviceChargeSen, 100);
+  assert.equal(calc.participants[0].sstSen, 60);
+  assert.equal(calc.participants[0].totalSen, 1160); // NOT 1800
+  // Bill-level totals stay on the full bill.
+  assert.equal(calc.serviceChargeTotalSen, 500);
+  assert.equal(calc.sstTotalSen, 300);
+  assert.equal(calc.grandTotalSen, 5800);
+  assert.equal(calc.unclaimedTotalSen, 4000);
+});
+
 test("no claims at all: everything unclaimed", () => {
   const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
   const items = [makeItem({ id: "i1", qty: 3, totalPriceSen: 900 })];

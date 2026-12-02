@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Minus, Plus, Upload, X } from "lucide-react";
+import { Camera, Minus, Plus, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -26,27 +26,42 @@ interface SavedPayment {
   bankAccountNo: string;
 }
 
-// Client-side JPEG compression so host QR photos stay tiny (<150KB).
-async function compressQrImage(file: File): Promise<string> {
+interface ScannedReceipt {
+  restaurantName?: string;
+  items?: { name: string; qty: number; totalPriceSen: number; isShared: boolean }[];
+  serviceChargeBps?: number;
+  sstBps?: number;
+}
+
+// Draw at maxSide, then walk JPEG quality down to the byte budget.
+async function compressImage(
+  file: File,
+  maxSide: number,
+  maxBytes: number,
+): Promise<string> {
   const bitmap = await createImageBitmap(file);
-  const maxSide = 800;
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  let quality = 0.8;
+  let quality = 0.85;
   let dataUrl = canvas.toDataURL("image/jpeg", quality);
-  while (dataUrl.length > 150_000 * 1.37 && quality > 0.3) {
+  while (dataUrl.length > maxBytes * 1.37 && quality > 0.3) {
     quality -= 0.15;
     dataUrl = canvas.toDataURL("image/jpeg", quality);
   }
   return dataUrl;
 }
 
+// QR thumbnails have a small budget; receipts stay sharper for OCR.
+const compressQrImage = (file: File) => compressImage(file, 800, 150_000);
+const compressReceiptImage = (file: File) => compressImage(file, 1400, 900_000);
+
 export function CreateBillForm() {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
+  const receiptRef = useRef<HTMLInputElement>(null);
 
   const [restaurantName, setRestaurantName] = useState("");
   const [hostName, setHostName] = useState("");
@@ -57,6 +72,9 @@ export function CreateBillForm() {
   const [sstBps, setSstBps] = useState(600);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [scanInfo, setScanInfo] = useState("");
+  const [scanError, setScanError] = useState("");
 
   // Auto-remembered host payment details (QR, bank, account) across bills.
   const savedPayment = useLocalStorageJson<SavedPayment>(PAYMENT_KEY, {
@@ -88,6 +106,45 @@ export function CreateBillForm() {
       savePayment({ duitnowQrDataUrl: dataUrl });
     } catch {
       setError("Gambar QR tak boleh diproses, cuba gambar lain.");
+    }
+  }
+
+  async function scanReceipt(file: File) {
+    setScanInfo("");
+    setScanError("");
+    setScanning(true);
+    try {
+      const imageDataUrl = await compressReceiptImage(file);
+      const res = await fetch("/api/parse-receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageDataUrl }),
+      });
+      const data = (await res.json()) as ScannedReceipt & { error?: string };
+      if (!res.ok) {
+        // Non-blocking: user falls straight into manual edit.
+        setScanError(data.error ?? "Resit tak dapat dibaca — isi manual dulu ya.");
+        return;
+      }
+      const scannedItems = data.items ?? [];
+      if (scannedItems.length > 0) {
+        setItems(
+          scannedItems.map((it) => ({
+            name: it.name,
+            qty: it.qty,
+            rm: (it.totalPriceSen / 100).toFixed(2),
+            isShared: it.isShared,
+          })),
+        );
+      }
+      if (data.restaurantName) setRestaurantName(data.restaurantName);
+      if (typeof data.serviceChargeBps === "number") setServiceChargeBps(data.serviceChargeBps);
+      if (typeof data.sstBps === "number") setSstBps(data.sstBps);
+      setScanInfo(`Jumpa ${scannedItems.length} item — semak harga sebelum cipta bil.`);
+    } catch {
+      setScanError("Resit tak dapat dibaca — isi manual dulu ya.");
+    } finally {
+      setScanning(false);
     }
   }
 
@@ -153,6 +210,35 @@ export function CreateBillForm() {
         <CardTitle>Cipta Bil Baru</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        <input
+          ref={receiptRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void scanReceipt(file);
+            e.target.value = "";
+          }}
+        />
+        <Button
+          type="button"
+          className="h-12 text-base font-semibold"
+          disabled={scanning}
+          onClick={() => receiptRef.current?.click()}
+        >
+          <Camera /> {scanning ? "Membaca resit dengan ILMU Vision…" : "📸 Scan / Upload Resit (ILMU Vision)"}
+        </Button>
+        {scanInfo && (
+          <Badge variant="outline" className="w-fit border-settled/40 text-settled">
+            {scanInfo}
+          </Badge>
+        )}
+        {scanError && (
+          <p role="alert" className="rounded-lg bg-alert/10 px-3 py-2 text-sm text-alert">
+            {scanError}
+          </p>
+        )}
         <div className="flex flex-col gap-1.5">
           <label htmlFor="restaurant-name" className="text-sm font-medium">
             Nama Kedai

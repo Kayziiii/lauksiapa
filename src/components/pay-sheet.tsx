@@ -104,32 +104,32 @@ export function PaySheet({ bill, items, myBreakdown, open, onOpenChange, onPaid 
               </a>
             </div>
           )}
-          {(bill.bankName || bill.bankAccountNo) && (
+          {bill.bankAccountNo && (
             <div className="flex flex-col gap-1.5 text-sm">
               {bill.bankName && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{bill.bankName}</span>
-                  <button
-                    type="button"
-                    className="inline-flex h-11 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
-                    onClick={() => copy(bill.bankAccountNo, "no. akaun")}
-                  >
-                    {copiedWhat === "no. akaun" ? <Check className="size-4" /> : <Copy className="size-4" />}
-                    Salin No. Akaun
-                  </button>
                 </div>
               )}
-              {bill.bankAccountNo && (
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-base tracking-wide tabular-nums">
                   {bill.bankAccountNo}
                 </span>
-              )}
+                <button
+                  type="button"
+                  className="inline-flex h-11 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+                  onClick={() => copy(bill.bankAccountNo, "no. akaun")}
+                >
+                  {copiedWhat === "no. akaun" ? <Check className="size-4" /> : <Copy className="size-4" />}
+                  Salin No. Akaun
+                </button>
+              </div>
             </div>
           )}
           <Button
             variant="outline"
             className="h-11"
-            onClick={() => copy(myBreakdown.totalSen.toFixed(2), "jumlah")}
+            onClick={() => copy((myBreakdown.totalSen / 100).toFixed(2), "jumlah")}
           >
             {copiedWhat === "jumlah" ? <Check /> : <Copy />} Salin Jumlah
           </Button>

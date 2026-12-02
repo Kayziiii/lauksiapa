@@ -105,9 +105,10 @@ export function calculateBill(
   const serviceChargeTotalSen = bpsToSen(itemsSubtotalSen, bill.serviceChargeBps);
   const sstTotalSen = bpsToSen(itemsSubtotalSen, bill.sstBps);
 
-  // SC/SST are distributed proportionally over claimed subtotals so that when
-  // every sen is claimed, participant charges sum to exactly the bill totals
-  // (per-participant rounding would drift a few sen).
+  // SC/SST are distributed proportionally over claimed subtotals, with the
+  // unclaimed subtotal as a phantom weight so partial claimers pay ONLY their
+  // exact proportional share — and when everything is claimed (phantom = 0)
+  // participant charges still sum to exactly the bill totals.
   const prelim = participants.map((p) => {
     const perItem: Record<string, number> = {};
     let subtotalSen = 0;
@@ -120,8 +121,11 @@ export function calculateBill(
     }
     return { p, perItem, subtotalSen };
   });
-  const scShares = distributePropSen(serviceChargeTotalSen, prelim.map((x) => x.subtotalSen));
-  const sstShares = distributePropSen(sstTotalSen, prelim.map((x) => x.subtotalSen));
+  const claimedSubtotalTotal = prelim.reduce((a, b) => a + b.subtotalSen, 0);
+  const unclaimedWeight = Math.max(0, itemsSubtotalSen - claimedSubtotalTotal);
+  const weights = [...prelim.map((x) => x.subtotalSen), unclaimedWeight];
+  const scShares = distributePropSen(serviceChargeTotalSen, weights).slice(0, prelim.length);
+  const sstShares = distributePropSen(sstTotalSen, weights).slice(0, prelim.length);
 
   const participantBreakdowns: ParticipantBreakdown[] = prelim.map((x, i) => {
     const serviceChargeSen = scShares[i];

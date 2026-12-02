@@ -97,6 +97,7 @@ export function SplitRoom(props: SplitRoomProps) {
         const data = (await res.json()) as ApiPayload & { participant: BillParticipant };
         writeLocalStorage(ME_KEY(bill.id), data.participant.id);
         setPickedMeId(data.participant.id);
+        setNameInput("");
         applyPayload(data);
       }
     } finally {
@@ -127,11 +128,13 @@ export function SplitRoom(props: SplitRoomProps) {
     return claims.find((c) => c.itemId === itemId && c.participantId === participantId);
   }
 
-  function itemClaimers(item: BillItem) {
-    const claimers = claims
+  function itemClaimerPills(item: BillItem) {
+    return claims
       .filter((c) => c.itemId === item.id && c.qtyClaimed > 0)
-      .map((c) => participants.find((p) => p.id === c.participantId)?.name ?? "?");
-    return claimers;
+      .map((c) => {
+        const name = participants.find((p) => p.id === c.participantId)?.name ?? "?";
+        return c.qtyClaimed > 1 ? `${name} ×${c.qtyClaimed}` : name;
+      });
   }
 
   // Read at event time (not render): href isn't known during SSR and refreshes
@@ -248,7 +251,7 @@ export function SplitRoom(props: SplitRoomProps) {
           {items.map((item) => {
             const status = calc.items.find((s) => s.itemId === item.id);
             const myClaim = meId ? claimFor(item.id, meId) : undefined;
-            const claimerNames = itemClaimers(item);
+            const claimerNames = itemClaimerPills(item);
             const perPersonSen =
               item.isShared && claimerNames.length > 0
                 ? Math.floor(item.totalPriceSen / claimerNames.length)
@@ -281,50 +284,80 @@ export function SplitRoom(props: SplitRoomProps) {
                 </div>
 
                 {item.qty > 1 && !item.isShared ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center rounded-lg border">
-                      <button
-                        type="button"
-                        aria-label="Kurang tuntutan"
-                        disabled={!meId || (myClaim?.qtyClaimed ?? 0) <= 0}
-                        onClick={() =>
-                          void post("/claim", {
-                            itemId: item.id,
-                            participantId: meId,
-                            qtyClaimed: Math.max(0, (myClaim?.qtyClaimed ?? 0) - 1),
-                          })
-                        }
-                        className="flex size-11 items-center justify-center rounded-l-lg hover:bg-muted disabled:opacity-40"
-                      >
-                        <Minus className="size-4" />
-                      </button>
-                      <span className="w-16 text-center font-mono text-sm tabular-nums">
-                        {myClaim?.qtyClaimed ?? 0}/{item.qty}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center rounded-lg border">
+                        <button
+                          type="button"
+                          aria-label="Kurang tuntutan"
+                          disabled={!meId || (myClaim?.qtyClaimed ?? 0) <= 0}
+                          onClick={() =>
+                            void post("/claim", {
+                              itemId: item.id,
+                              participantId: meId,
+                              qtyClaimed: Math.max(0, (myClaim?.qtyClaimed ?? 0) - 1),
+                            })
+                          }
+                          className="flex size-11 items-center justify-center rounded-l-lg hover:bg-muted disabled:opacity-40"
+                        >
+                          <Minus className="size-4" />
+                        </button>
+                        <span className="w-16 text-center font-mono text-sm tabular-nums">
+                          {myClaim?.qtyClaimed ?? 0}/{item.qty}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tambah tuntutan"
+                          disabled={
+                            !meId || (myClaim?.qtyClaimed ?? 0) >= (status?.remainingQty ?? 0) + (myClaim?.qtyClaimed ?? 0)
+                          }
+                          onClick={() =>
+                            void post("/claim", {
+                              itemId: item.id,
+                              participantId: meId,
+                              qtyClaimed: (myClaim?.qtyClaimed ?? 0) + 1,
+                            })
+                          }
+                          className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted disabled:opacity-40"
+                        >
+                          <Plus className="size-4" />
+                        </button>
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        {status?.claimedQty ?? 0}/{item.qty} dituntut
                       </span>
                       <button
                         type="button"
-                        aria-label="Tambah tuntutan"
-                        disabled={
-                          !meId || (myClaim?.qtyClaimed ?? 0) >= (status?.remainingQty ?? 0) + (myClaim?.qtyClaimed ?? 0)
-                        }
+                        aria-pressed={item.isShared}
+                        disabled={!meId}
                         onClick={() =>
                           void post("/claim", {
                             itemId: item.id,
                             participantId: meId,
-                            qtyClaimed: (myClaim?.qtyClaimed ?? 0) + 1,
+                            qtyClaimed: 1,
+                            toggleShared: true,
                           })
                         }
-                        className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted disabled:opacity-40"
+                        className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
                       >
-                        <Plus className="size-4" />
+                        Jadikan Kongsi
                       </button>
                     </div>
-                    <span className="text-xs text-muted-foreground">
-                      {status?.claimedQty ?? 0}/{item.qty} dituntut
-                    </span>
+                    {claimerNames.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {claimerNames.map((n) => (
+                          <Badge key={n} variant="secondary">{n}</Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : item.qty > 1 && item.isShared ? (
+                  <div className="flex flex-col gap-1.5">
+                    <p className="text-xs font-medium text-alert">
+                      Kongsi semua {item.qty} unit
+                    </p>
                     <button
                       type="button"
-                      aria-pressed={item.isShared}
                       disabled={!meId}
                       onClick={() =>
                         void post("/claim", {
@@ -336,8 +369,15 @@ export function SplitRoom(props: SplitRoomProps) {
                       }
                       className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
                     >
-                      Jadikan Kongsi
+                      Batal Kongsi
                     </button>
+                    {claimerNames.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {claimerNames.map((n) => (
+                          <Badge key={n} variant="secondary">{n}</Badge>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1.5">
@@ -361,11 +401,13 @@ export function SplitRoom(props: SplitRoomProps) {
                     >
                       {(myClaim?.qtyClaimed ?? 0) > 0 ? "Dituntut ✓ (tap untuk buang)" : "Tanda lauk ni"}
                     </button>
-                    {claimerNames.length >= 2 && perPersonSen !== null && (
+                    {claimerNames.length > 0 && (
                       <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="font-medium text-alert">
-                          Kongsi · {claimerNames.length} orang ({formatRM(perPersonSen)}/org)
-                        </span>
+                        {claimerNames.length >= 2 && perPersonSen !== null && (
+                          <span className="font-medium text-alert">
+                            Kongsi · {claimerNames.length} orang ({formatRM(perPersonSen)}/org)
+                          </span>
+                        )}
                         {claimerNames.map((n) => (
                           <Badge key={n} variant="secondary">{n}</Badge>
                         ))}

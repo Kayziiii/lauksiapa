@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Bill, BillClaim, BillItem, BillParticipant } from "./types";
 
 export interface BillSnapshot {
@@ -77,7 +78,7 @@ export class LocalJsonBillStore implements BillStore {
         id: this.id(8),
         billId,
         name: input.participant.name,
-        isPaid: false,
+        isPaid: true, // Host already settled the cashier at the table
         createdAt: new Date().toISOString(),
       });
     }
@@ -176,15 +177,374 @@ export class LocalJsonBillStore implements BillStore {
   async updateItems(billId: string, items: BillItem[]): Promise<void> {
     const db = await this.read();
     if (!db.bills[billId]) return;
-    db.items[billId] = items.map((item, i) => ({ ...item, billId, sortOrder: item.sortOrder ?? i }));
+    db.items[billId] = items.map((item, i) => ({
+      ...item,
+      id: item.id || this.id(8), // freshly added items arrive with empty ids
+      billId,
+      sortOrder: item.sortOrder ?? i,
+    }));
     // Remove claims that point at items that no longer exist.
-    const itemIds = new Set(items.map((i) => i.id));
+    const itemIds = new Set(items.map((i) => i.id || ""));
     db.claims[billId] = (db.claims[billId] ?? []).filter((c) => itemIds.has(c.itemId));
     await this.write(db);
   }
 }
 
+// Snake_case row shapes <-> camelCase domain objects.
+interface BillRow {
+  id: string;
+  restaurant_name: string;
+  host_name: string;
+  duitnow_qr_data_url: string;
+  bank_name: string;
+  bank_account_no: string;
+  service_charge_bps: number;
+  sst_bps: number;
+  created_at: string;
+}
+
+interface ItemRow {
+  id: string;
+  bill_id: string;
+  name: string;
+  qty: number;
+  total_price_sen: number;
+  is_shared: boolean;
+  sort_order: number;
+}
+
+interface ParticipantRow {
+  id: string;
+  bill_id: string;
+  name: string;
+  is_paid: boolean;
+  created_at: string;
+}
+
+interface ClaimRow {
+  id: string;
+  bill_id: string;
+  item_id: string;
+  participant_id: string;
+  qty_claimed: number;
+}
+
+const newId = (len = 10) => crypto.randomUUID().replace(/-/g, "").slice(0, len);
+
+export class SupabaseBillStore implements BillStore {
+  private readonly client: SupabaseClient;
+
+  constructor(url: string, anonKey: string) {
+    this.client = createClient(url, anonKey);
+  }
+
+  private static billToRow(bill: Bill): BillRow {
+    return {
+      id: bill.id,
+      restaurant_name: bill.restaurantName,
+      host_name: bill.hostName,
+      duitnow_qr_data_url: bill.duitnowQrDataUrl,
+      bank_name: bill.bankName,
+      bank_account_no: bill.bankAccountNo,
+      service_charge_bps: bill.serviceChargeBps,
+      sst_bps: bill.sstBps,
+      created_at: bill.createdAt,
+    };
+  }
+
+  private static billFromRow(row: BillRow): Bill {
+    return {
+      id: row.id,
+      restaurantName: row.restaurant_name,
+      hostName: row.host_name,
+      duitnowQrDataUrl: row.duitnow_qr_data_url,
+      bankName: row.bank_name,
+      bankAccountNo: row.bank_account_no,
+      serviceChargeBps: row.service_charge_bps,
+      sstBps: row.sst_bps,
+      createdAt: row.created_at,
+    };
+  }
+
+  private static itemToRow(item: BillItem): ItemRow {
+    return {
+      id: item.id,
+      bill_id: item.billId,
+      name: item.name,
+      qty: item.qty,
+      total_price_sen: item.totalPriceSen,
+      is_shared: item.isShared,
+      sort_order: item.sortOrder,
+    };
+  }
+
+  private static itemFromRow(row: ItemRow): BillItem {
+    return {
+      id: row.id,
+      billId: row.bill_id,
+      name: row.name,
+      qty: row.qty,
+      totalPriceSen: row.total_price_sen,
+      isShared: row.is_shared,
+      sortOrder: row.sort_order,
+    };
+  }
+
+  async createBill(input: NewBillInput): Promise<Bill> {
+    return this.insertGraph(
+      { ...input.bill, id: newId(), createdAt: new Date().toISOString() },
+      input.items,
+      input.participant,
+    );
+  }
+
+  async seedBill(snapshot: BillSnapshot): Promise<Bill> {
+    const bill = { ...snapshot.bill, id: newId() };
+    const client = this.client;
+
+    const { error } = await client.from("bills").insert(SupabaseBillStore.billToRow(bill));
+    if (error) throw new Error(`Supabase insert bill: ${error.message}`);
+
+    if (snapshot.items.length > 0) {
+      const { error: itemsErr } = await client
+        .from("bill_items")
+        .insert(snapshot.items.map((it) => SupabaseBillStore.itemToRow({ ...it, billId: bill.id })));
+      if (itemsErr) throw new Error(`Supabase insert items: ${itemsErr.message}`);
+    }
+    if (snapshot.participants.length > 0) {
+      const { error: pErr } = await client.from("bill_participants").insert(
+        snapshot.participants.map((p) => ({
+          id: p.id,
+          bill_id: bill.id,
+          name: p.name,
+          is_paid: p.isPaid,
+          created_at: p.createdAt,
+        })),
+      );
+      if (pErr) throw new Error(`Supabase insert participants: ${pErr.message}`);
+    }
+    if (snapshot.claims.length > 0) {
+      const { error: cErr } = await client.from("bill_claims").insert(
+        snapshot.claims.map((c) => ({
+          id: c.id,
+          bill_id: bill.id,
+          item_id: c.itemId,
+          participant_id: c.participantId,
+          qty_claimed: c.qtyClaimed,
+        })),
+      );
+      if (cErr) throw new Error(`Supabase insert claims: ${cErr.message}`);
+    }
+    return bill;
+  }
+
+  private async insertGraph(
+    bill: Bill,
+    items: (Omit<BillItem, "id" | "billId" | "sortOrder"> & { sortOrder?: number })[],
+    participant?: Pick<BillParticipant, "name">,
+  ): Promise<Bill> {
+    const client = this.client;
+    const { error } = await client.from("bills").insert(SupabaseBillStore.billToRow(bill));
+    if (error) throw new Error(`Supabase insert bill: ${error.message}`);
+
+    const itemRows: ItemRow[] = items.map((it, i) => ({
+      id: newId(8),
+      bill_id: bill.id,
+      name: it.name,
+      qty: it.qty,
+      total_price_sen: it.totalPriceSen,
+      is_shared: it.isShared,
+      sort_order: it.sortOrder ?? i,
+    }));
+    if (itemRows.length > 0) {
+      const { error: itemsErr } = await client.from("bill_items").insert(itemRows);
+      if (itemsErr) throw new Error(`Supabase insert items: ${itemsErr.message}`);
+    }
+
+    if (participant?.name) {
+      const { error: pErr } = await client.from("bill_participants").insert({
+        id: newId(8),
+        bill_id: bill.id,
+        name: participant.name,
+        is_paid: true, // Host already settled the cashier at the table
+        created_at: new Date().toISOString(),
+      });
+      if (pErr) throw new Error(`Supabase insert participant: ${pErr.message}`);
+    }
+    return bill;
+  }
+
+  async getBill(billId: string): Promise<BillSnapshot | null> {
+    const client = this.client;
+    const { data: billData, error } = await client.from("bills").select("*").eq("id", billId).maybeSingle<BillRow>();
+    if (error) throw new Error(`Supabase get bill: ${error.message}`);
+    if (!billData) return null;
+
+    const [itemsRes, participantsRes, claimsRes] = await Promise.all([
+      client.from("bill_items").select("*").eq("bill_id", billId).order("sort_order"),
+      client.from("bill_participants").select("*").eq("bill_id", billId).order("created_at"),
+      client.from("bill_claims").select("*").eq("bill_id", billId),
+    ]);
+    if (itemsRes.error) throw new Error(`Supabase get items: ${itemsRes.error.message}`);
+    if (participantsRes.error) throw new Error(`Supabase get participants: ${participantsRes.error.message}`);
+    if (claimsRes.error) throw new Error(`Supabase get claims: ${claimsRes.error.message}`);
+
+    return {
+      bill: SupabaseBillStore.billFromRow(billData),
+      items: (itemsRes.data as ItemRow[]).map(SupabaseBillStore.itemFromRow),
+      participants: (participantsRes.data as ParticipantRow[]).map((p) => ({
+        id: p.id,
+        billId: p.bill_id,
+        name: p.name,
+        isPaid: p.is_paid,
+        createdAt: p.created_at,
+      })),
+      claims: (claimsRes.data as ClaimRow[]).map((c) => ({
+        id: c.id,
+        billId: c.bill_id,
+        itemId: c.item_id,
+        participantId: c.participant_id,
+        qtyClaimed: c.qty_claimed,
+      })),
+    };
+  }
+
+  async updateBill(billId: string, patch: Partial<Bill>): Promise<Bill | null> {
+    const row: Partial<BillRow> = {};
+    if (patch.restaurantName !== undefined) row.restaurant_name = patch.restaurantName;
+    if (patch.duitnowQrDataUrl !== undefined) row.duitnow_qr_data_url = patch.duitnowQrDataUrl;
+    if (patch.bankName !== undefined) row.bank_name = patch.bankName;
+    if (patch.bankAccountNo !== undefined) row.bank_account_no = patch.bankAccountNo;
+    if (patch.serviceChargeBps !== undefined) row.service_charge_bps = patch.serviceChargeBps;
+    if (patch.sstBps !== undefined) row.sst_bps = patch.sstBps;
+
+    if (Object.keys(row).length > 0) {
+      const { error } = await this.client.from("bills").update(row).eq("id", billId);
+      if (error) throw new Error(`Supabase update bill: ${error.message}`);
+    }
+    const snapshot = await this.getBill(billId);
+    return snapshot?.bill ?? null;
+  }
+
+  async upsertParticipant(billId: string, name: string): Promise<BillParticipant | null> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Nama kosong la");
+    const client = this.client;
+    const { data: existing, error: findErr } = await client
+      .from("bill_participants")
+      .select("*")
+      .eq("bill_id", billId)
+      .ilike("name", trimmed)
+      .maybeSingle<ParticipantRow>();
+    if (findErr) throw new Error(`Supabase find participant: ${findErr.message}`);
+    if (existing) {
+      return {
+        id: existing.id,
+        billId: existing.bill_id,
+        name: existing.name,
+        isPaid: existing.is_paid,
+        createdAt: existing.created_at,
+      };
+    }
+    const row: ParticipantRow = {
+      id: newId(8),
+      bill_id: billId,
+      name: trimmed,
+      is_paid: false,
+      created_at: new Date().toISOString(),
+    };
+    const { error } = await client.from("bill_participants").insert(row);
+    if (error) throw new Error(`Supabase insert participant: ${error.message}`);
+    return {
+      id: row.id,
+      billId: row.bill_id,
+      name: row.name,
+      isPaid: row.is_paid,
+      createdAt: row.created_at,
+    };
+  }
+
+  async togglePaid(billId: string, participantId: string): Promise<BillParticipant | null> {
+    const client = this.client;
+    const { data, error } = await client
+      .from("bill_participants")
+      .select("*")
+      .eq("bill_id", billId)
+      .eq("id", participantId)
+      .maybeSingle<ParticipantRow>();
+    if (error) throw new Error(`Supabase get participant: ${error.message}`);
+    if (!data) return null;
+    const { error: updateErr } = await client
+      .from("bill_participants")
+      .update({ is_paid: !data.is_paid })
+      .eq("id", participantId);
+    if (updateErr) throw new Error(`Supabase toggle paid: ${updateErr.message}`);
+    return {
+      id: data.id,
+      billId: data.bill_id,
+      name: data.name,
+      isPaid: !data.is_paid,
+      createdAt: data.created_at,
+    };
+  }
+
+  async upsertClaim(
+    billId: string,
+    itemId: string,
+    participantId: string,
+    qtyClaimed: number,
+  ): Promise<void> {
+    const client = this.client;
+    if (qtyClaimed <= 0) {
+      const { error } = await client
+        .from("bill_claims")
+        .delete()
+        .eq("item_id", itemId)
+        .eq("participant_id", participantId);
+      if (error) throw new Error(`Supabase delete claim: ${error.message}`);
+      return;
+    }
+    // unique(item_id, participant_id) makes upsert clean.
+    const { error } = await client.from("bill_claims").upsert(
+      {
+        id: newId(8),
+        bill_id: billId,
+        item_id: itemId,
+        participant_id: participantId,
+        qty_claimed: qtyClaimed,
+      },
+      { onConflict: "item_id,participant_id" },
+    );
+    if (error) throw new Error(`Supabase upsert claim: ${error.message}`);
+  }
+
+  async updateItems(billId: string, items: BillItem[]): Promise<void> {
+    const client = this.client;
+    // Replace-all is simplest and matches how the edit sheet submits the full list.
+    const { error: delErr } = await client.from("bill_items").delete().eq("bill_id", billId);
+    if (delErr) throw new Error(`Supabase delete items: ${delErr.message}`);
+    const rows = items.map((it, i) =>
+      SupabaseBillStore.itemToRow({
+        ...it,
+        id: it.id || newId(8),
+        billId,
+        sortOrder: it.sortOrder ?? i,
+      }),
+    );
+    if (rows.length > 0) {
+      const { error } = await client.from("bill_items").insert(rows);
+      if (error) throw new Error(`Supabase insert items: ${error.message}`);
+    }
+  }
+}
+
+let storeSingleton: BillStore | null = null;
+
 export function getBillStore(): BillStore {
-  // Supabase store arrives in Task 03; until env vars exist, JSON file is enough.
-  return new LocalJsonBillStore();
+  if (storeSingleton) return storeSingleton;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  storeSingleton =
+    url && anonKey ? new SupabaseBillStore(url, anonKey) : new LocalJsonBillStore();
+  return storeSingleton;
 }
