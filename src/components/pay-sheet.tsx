@@ -216,7 +216,11 @@ export function PaySheet({
             </Button>
             {!isHost && (
               <Badge variant="secondary" className="mx-auto w-fit">
-                Scan DuitNow QR & bayar exact amount
+                {bill.duitnowQrDataUrl
+                  ? "Scan DuitNow QR & bayar exact amount"
+                  : bill.bankAccountNo
+                    ? "Transfer ke no. akaun di atas & bayar exact amount"
+                    : `Bayar terus kepada ${bill.hostName} & tekan Saya Dah Bayar`}
               </Badge>
             )}
           </div>

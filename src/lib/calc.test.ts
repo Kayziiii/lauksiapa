@@ -321,6 +321,29 @@ test("partial claim pays only proportional SC/SST (1 person claims RM 10 of RM 5
   assert.equal(calc.unclaimedTotalSen, 4000);
 });
 
+test("zero-weight participant never receives remainder sen (Hamilton method)", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600, hostName: "Amin" });
+  // Host claims 0 items; Aisyah claims RM 10.00; extra unclaimed items pad the bill.
+  const items = [
+    makeItem({ id: "i1", name: "Nasi Kandar", qty: 1, totalPriceSen: 1000, sortOrder: 0 }),
+    makeItem({ id: "i2", name: "Mega Platter", qty: 1, totalPriceSen: 9900, sortOrder: 1 }),
+  ];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }), // host, no claims
+    makeParticipant({ id: "p2", name: "Aisyah" }),
+  ];
+  const claims = [makeClaim({ id: "c1", itemId: "i1", participantId: "p2", qtyClaimed: 1 })];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.participants[0].serviceChargeSen, 0);
+  assert.equal(calc.participants[0].sstSen, 0);
+  assert.equal(calc.participants[0].totalSen, 0);
+  assert.equal(calc.participants[1].subtotalSen, 1000);
+  assert.equal(calc.participants[1].serviceChargeSen, 100);
+  assert.equal(calc.participants[1].sstSen, 60);
+  assert.equal(calc.participants[1].totalSen, 1160);
+});
+
 test("no claims at all: everything unclaimed", () => {
   const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
   const items = [makeItem({ id: "i1", qty: 3, totalPriceSen: 900 })];

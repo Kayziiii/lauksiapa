@@ -1,27 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export function DemoBillButton() {
   const router = useRouter();
-  const [creating, setCreating] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [isPending, startTransition] = useTransition();
+
+  // bfcache/Router-Cache restores "fetching" state on back-nav; reset it.
+  useEffect(() => {
+    const reset = () => setFetching(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
 
   async function create() {
-    setCreating(true);
+    setFetching(true);
     try {
       const res = await fetch("/api/bills/sample", { method: "POST" });
       const data = (await res.json()) as { billId?: string };
       if (res.ok && data.billId) {
-        router.push(`/b/${data.billId}`);
+        setFetching(false);
+        startTransition(() => {
+          router.push(`/b/${data.billId}`);
+        });
         return;
       }
     } catch {
       /* fall through to re-enable */
     }
-    setCreating(false);
+    setFetching(false);
   }
 
   return (
@@ -29,10 +40,10 @@ export function DemoBillButton() {
       type="button"
       variant="outline"
       className="h-11 w-full text-sm font-semibold"
-      disabled={creating}
+      disabled={fetching || isPending}
       onClick={() => void create()}
     >
-      {creating ? (
+      {fetching || isPending ? (
         <>
           <Loader2 className="animate-spin" /> Mencipta resit contoh…
         </>

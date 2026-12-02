@@ -341,13 +341,13 @@ export function SplitRoom(props: SplitRoomProps) {
                   writeLocalStorage(ME_KEY(bill.id), p.id);
                 }}
                 className={cn(
-                  "h-11 rounded-full border px-4 text-sm font-semibold transition-colors",
+                  "flex h-11 max-w-[11rem] items-center overflow-hidden rounded-full border px-4 text-sm font-semibold transition-colors",
                   p.id === meId
                     ? "border-primary bg-primary text-primary-foreground"
                     : "border-border bg-background text-foreground hover:bg-muted",
                 )}
               >
-                {p.name}
+                <span className="truncate">{p.name}</span>
               </button>
             ))}
             <div className="flex w-full gap-2">
@@ -479,9 +479,9 @@ export function SplitRoom(props: SplitRoomProps) {
                       </button>
                     </div>
                     {claimerNames.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {claimerNames.map((n) => (
-                          <Badge key={n} variant="secondary">{n}</Badge>
+                          <Badge key={n} variant="secondary" className="max-w-[11rem] overflow-hidden"><span className="truncate">{n}</span></Badge>
                         ))}
                       </div>
                     )}
@@ -537,9 +537,9 @@ export function SplitRoom(props: SplitRoomProps) {
                       </button>
                     </div>
                     {claimerNames.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {claimerNames.map((n) => (
-                          <Badge key={n} variant="secondary">{n}</Badge>
+                          <Badge key={n} variant="secondary" className="max-w-[11rem] overflow-hidden"><span className="truncate">{n}</span></Badge>
                         ))}
                       </div>
                     )}
@@ -571,14 +571,14 @@ export function SplitRoom(props: SplitRoomProps) {
                       {(myClaim?.qtyClaimed ?? 0) > 0 ? "Dituntut ✓ (tap untuk buang)" : "Tanda lauk ni"}
                     </button>
                     {claimerNames.length > 0 && (
-                      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                         {claimerNames.length >= 2 && perPersonSen !== null && (
                           <span className="font-medium text-alert">
                             Kongsi · {claimerNames.length} orang ({formatRM(perPersonSen)}/org)
                           </span>
                         )}
                         {claimerNames.map((n) => (
-                          <Badge key={n} variant="secondary">{n}</Badge>
+                          <Badge key={n} variant="secondary" className="max-w-[11rem] overflow-hidden"><span className="truncate">{n}</span></Badge>
                         ))}
                       </p>
                     )}

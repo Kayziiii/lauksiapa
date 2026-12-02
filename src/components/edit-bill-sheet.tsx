@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "cn";
+import { parsePositiveSen } from "@/lib/parse-sen";
 import type { Bill, BillItem } from "@/lib/types";
 
 interface EditDraftItem extends Partial<BillItem> {
@@ -60,24 +61,35 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
   const [sstBps, setSstBps] = useState(bill.sstBps);
   const [draftItems, setDraftItems] = useState<EditDraftItem[]>(toDraft(items));
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   function updateDraft(idx: number, patch: Partial<EditDraftItem>) {
     setDraftItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   }
 
+  function rowIsInvalid(it: EditDraftItem): boolean {
+    const filled = it.name.trim() !== "" || it.rm.trim() !== "";
+    return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
+  }
+
   function save() {
     const payloadItems = draftItems
-      .filter((it) => it.name.trim() && (parseFloat(it.rm) || 0) > 0)
+      .filter((it) => it.name.trim() || it.rm.trim())
       .map((it, i) => ({
         id: it.id ?? "",
         billId: bill.id,
         name: it.name.trim(),
         qty: it.qty,
-        totalPriceSen: Math.round(parseFloat(it.rm) * 100),
+        totalPriceSen: parsePositiveSen(it.rm),
         isShared: it.isShared,
         sortOrder: i,
-      }));
-    if (payloadItems.length === 0) return;
+      }))
+      .filter((it) => it.name !== "" && it.totalPriceSen > 0);
+    if (draftItems.some(rowIsInvalid) || payloadItems.length === 0) {
+      setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
+      return;
+    }
+    setError("");
     setSaving(true);
     onSave({
       restaurantName: restaurantName.trim() || bill.restaurantName,
@@ -102,6 +114,11 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
 
         <div className="flex-1 overflow-y-auto px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
           <div className="flex flex-col gap-4">
+          {error && (
+            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="edit-restaurant" className="text-sm font-medium">
               Nama Kedai
@@ -158,14 +175,22 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
 
           <div className="flex flex-col gap-2">
             <span className="text-sm font-medium">Lauk & Air</span>
-            {draftItems.map((it, idx) => (
-              <div key={idx} className="flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5">
+            {draftItems.map((it, idx) => {
+              const invalid = rowIsInvalid(it);
+              return (
+              <div
+                key={idx}
+                className={cn(
+                  "flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5",
+                  invalid && "border-destructive",
+                )}
+              >
                 <div className="flex items-center gap-2">
                   <Input
                     aria-label={`Nama item ${idx + 1}`}
                     value={it.name}
                     onChange={(e) => updateDraft(idx, { name: e.target.value })}
-                    className="h-11 flex-1"
+                    className={cn("h-11 flex-1", invalid && !it.name.trim() && "border-destructive")}
                   />
                   <button
                     type="button"
@@ -206,7 +231,10 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
                       aria-label={`Harga jumlah item ${idx + 1}`}
                       value={it.rm}
                       onChange={(e) => updateDraft(idx, { rm: e.target.value })}
-                      className="h-11 pl-11 text-right font-mono tabular-nums"
+                      className={cn(
+                        "h-11 pl-11 text-right font-mono tabular-nums",
+                        invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
+                      )}
                     />
                   </div>
                   <button
@@ -224,7 +252,8 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
             <Button
               type="button"
               variant="outline"

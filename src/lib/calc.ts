@@ -24,14 +24,23 @@ function splitEvenly(totalSen: number, n: number): number[] {
 
 const bpsToSen = (sen: number, bps: number) => Math.round((sen * bps) / 10000);
 
-// Distribute totalSen across weights proportionally; leftover sen go to the
-// earliest weight so the shares always sum back to exactly totalSen.
+// Distribute totalSen across weights proportionally using the
+// Largest-Remainder (Hamilton) method; zero-weight entries never receive a
+// sen, and shares always sum back to exactly totalSen.
 function distributePropSen(totalSen: number, weights: number[]): number[] {
   const weightSum = weights.reduce((a, b) => a + b, 0);
   if (weightSum <= 0) return weights.map(() => 0);
-  const floors = weights.map((w) => Math.floor((w * totalSen) / weightSum));
-  let leftover = totalSen - floors.reduce((a, b) => a + b, 0);
-  return floors.map((f) => (leftover-- > 0 ? f + 1 : f));
+  const floors = weights.map((w) => (w > 0 ? Math.floor((w * totalSen) / weightSum) : 0));
+  const leftover = totalSen - floors.reduce((a, b) => a + b, 0);
+  if (leftover <= 0) return floors;
+  const ranked = weights
+    .map((w, i) => ({ i, w, rem: w > 0 ? (w * totalSen) % weightSum : -1 }))
+    .filter((x) => x.w > 0)
+    .sort((a, b) => b.rem - a.rem || a.i - b.i);
+  for (let k = 0; k < Math.min(leftover, ranked.length); k++) {
+    floors[ranked[k].i] += 1;
+  }
+  return floors;
 }
 
 export function calculateBill(

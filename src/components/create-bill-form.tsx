@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import { formatRM } from "@/lib/calc";
+import { parsePositiveSen } from "@/lib/parse-sen";
 import { useLocalStorageJson, writeLocalStorage } from "@/lib/use-local-storage";
 
 interface DraftItem {
@@ -165,10 +166,7 @@ export function CreateBillForm() {
 
   const hasScannedOrItems = scanInfo !== "" || items.some((it) => it.name.trim() || it.rm.trim());
 
-  const itemsSubtotalSen = items.reduce(
-    (sum, it) => sum + Math.round((parseFloat(it.rm) || 0) * 100),
-    0,
-  );
+  const itemsSubtotalSen = items.reduce((sum, it) => sum + parsePositiveSen(it.rm), 0);
   const scSen = Math.round((itemsSubtotalSen * serviceChargeBps) / 10000);
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
   const grandSen = itemsSubtotalSen + scSen + sstSen;
@@ -177,6 +175,13 @@ export function CreateBillForm() {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   }
 
+  // A row is invalid when partially filled but missing a name or a positive price.
+  function rowIsInvalid(it: DraftItem): boolean {
+    const filled = it.name.trim() !== "" || it.rm.trim() !== "";
+    return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
+  }
+  const hasInvalidRow = items.some(rowIsInvalid);
+
   async function submit() {
     setError("");
     if (!restaurantName.trim() || !hostName.trim()) {
@@ -184,15 +189,16 @@ export function CreateBillForm() {
       return;
     }
     const payloadItems = items
-      .filter((it) => it.name.trim() && (parseFloat(it.rm) || 0) > 0)
+      .filter((it) => it.name.trim() || it.rm.trim())
       .map((it) => ({
         name: it.name.trim(),
         qty: it.qty,
-        totalPriceSen: Math.round(parseFloat(it.rm) * 100),
+        totalPriceSen: parsePositiveSen(it.rm),
         isShared: it.isShared,
-      }));
-    if (payloadItems.length === 0) {
-      setError("Tambah sekurang-kurangnya 1 lauk/air dengan harga.");
+      }))
+      .filter((it) => it.name !== "" && it.totalPriceSen > 0);
+    if (hasInvalidRow || payloadItems.length === 0) {
+      setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
       return;
     }
 
@@ -295,15 +301,23 @@ export function CreateBillForm() {
 
         <div className="flex flex-col gap-2">
           <span className="text-sm font-medium">Lauk & Air</span>
-          {items.map((it, idx) => (
-            <div key={idx} className="flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5">
+          {items.map((it, idx) => {
+            const invalid = rowIsInvalid(it);
+            return (
+            <div
+              key={idx}
+              className={cn(
+                "flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5",
+                invalid && "border-destructive",
+              )}
+            >
               <div className="flex items-center gap-2">
                 <Input
                   aria-label={`Nama item ${idx + 1}`}
                   value={it.name}
                   onChange={(e) => updateItem(idx, { name: e.target.value })}
                   placeholder="cth. Nasi Kandar Ayam Goreng"
-                  className="h-11 flex-1"
+                  className={cn("h-11 flex-1", invalid && !it.name.trim() && "border-destructive")}
                 />
                 <button
                   type="button"
@@ -347,7 +361,10 @@ export function CreateBillForm() {
                     value={it.rm}
                     onChange={(e) => updateItem(idx, { rm: e.target.value })}
                     placeholder="0.00"
-                    className="h-11 pl-11 text-right font-mono tabular-nums"
+                    className={cn(
+                      "h-11 pl-11 text-right font-mono tabular-nums",
+                      invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
+                    )}
                   />
                 </div>
                 <button
@@ -365,7 +382,8 @@ export function CreateBillForm() {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
           <Button
             type="button"
             variant="outline"
