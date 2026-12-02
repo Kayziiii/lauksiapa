@@ -179,9 +179,16 @@ function EditBillSheetInner({
       items: payloadItems,
     });
     if (ok) {
-      // Keep the host's remembered payment details in sync.
+      // Keep the host's remembered payment details in sync (strict private
+      // browsing can make localStorage throw or hold corrupted JSON).
+      let saved: Record<string, string> = {};
+      try {
+        saved = JSON.parse(localStorage.getItem("lauksiapa_host_payment") ?? "{}") as Record<string, string>;
+      } catch {
+        saved = {};
+      }
       writeLocalStorage("lauksiapa_host_payment", JSON.stringify({
-        ...JSON.parse(localStorage.getItem("lauksiapa_host_payment") ?? "{}"),
+        ...saved,
         duitnowQrDataUrl: qrDataUrl,
         bankName: bankName.trim(),
         bankAccountNo: bankAccountNo.trim(),
@@ -262,14 +269,14 @@ function EditBillSheetInner({
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
               <span className="w-24 shrink-0 text-xs text-muted-foreground">Rounding</span>
               <button
                 type="button"
                 aria-pressed={roundingMode === "none"}
                 onClick={() => setRoundingMode("none")}
                 className={cn(
-                  "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                  "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                   roundingMode === "none"
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -282,7 +289,7 @@ function EditBillSheetInner({
                 aria-pressed={roundingMode === "auto"}
                 onClick={() => setRoundingMode("auto")}
                 className={cn(
-                  "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                  "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                   roundingMode === "auto"
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -290,31 +297,39 @@ function EditBillSheetInner({
               >
                 Auto 5-sen
               </button>
-              <button
-                type="button"
-                aria-label="Kurangkan rounding 1 sen"
-                onClick={() => {
-                  setRoundingMode("manual");
-                  setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
-                }}
-                className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
-              >
-                −1
-              </button>
-              <button
-                type="button"
-                aria-label="Tambah rounding 1 sen"
-                onClick={() => {
-                  setRoundingMode("manual");
-                  setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
-                }}
-                className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
-              >
-                +1
-              </button>
-              <span className="ml-auto shrink-0 font-mono text-sm tabular-nums">
-                {effectiveRoundingSen > 0 ? "+" : ""}
-                {effectiveRoundingSen !== 0 ? formatRM(effectiveRoundingSen).replace("RM ", "") : "0.00"}
+            </div>
+            <div className="flex items-center gap-2 pl-[6.5rem]">
+              <div className="inline-flex items-center rounded-lg border">
+                <button
+                  type="button"
+                  aria-label="Kurangkan rounding 1 sen"
+                  onClick={() => {
+                    setRoundingMode("manual");
+                    setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
+                  }}
+                  className="h-9 w-9 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  −1
+                </button>
+                <span className="min-w-[4.75rem] px-2 text-center font-mono text-xs font-medium tabular-nums">
+                  {effectiveRoundingSen === 0
+                    ? "RM 0.00"
+                    : `${effectiveRoundingSen > 0 ? "+" : "-"}${formatRM(Math.abs(effectiveRoundingSen))}`}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Tambah rounding 1 sen"
+                  onClick={() => {
+                    setRoundingMode("manual");
+                    setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
+                  }}
+                  className="h-9 w-9 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  +1
+                </button>
+              </div>
+              <span className="text-xs text-muted-foreground">
+                {roundingMode === "auto" ? "Auto" : roundingMode === "manual" ? "Manual" : "Tiada"}
               </span>
             </div>
           </div>
@@ -450,7 +465,7 @@ function EditBillSheetInner({
                     >
                       −
                     </button>
-                    <span className="w-8 text-center font-mono text-sm tabular-nums">{it.qty}</span>
+                    <span className="w-6 text-center font-mono text-sm tabular-nums">{it.qty}</span>
                     <button
                       type="button"
                       aria-label={`Tambah qty item ${idx + 1}`}
@@ -460,8 +475,8 @@ function EditBillSheetInner({
                       +
                     </button>
                   </div>
-                  <div className="relative flex-1">
-                    <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                  <div className="relative min-w-0 flex-1">
+                    <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-xs text-muted-foreground">
                       RM
                     </span>
                     <Input
@@ -470,7 +485,7 @@ function EditBillSheetInner({
                       value={it.rm}
                       onChange={(e) => updateDraft(idx, { rm: e.target.value })}
                       className={cn(
-                        "h-11 pl-11 text-right font-mono tabular-nums",
+                        "h-11 pr-2.5 pl-8 text-right font-mono tabular-nums",
                         invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
                         isPriceOverCap(it.rm) && "border-destructive",
                       )}

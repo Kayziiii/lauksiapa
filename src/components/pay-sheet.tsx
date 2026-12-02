@@ -54,7 +54,10 @@ export function PaySheet({
   if (!myBreakdown) return null;
   const claimedItems = items.filter((item) => (myBreakdown.itemSen[item.id] ?? 0) > 0);
 
-  const paidCount = allBreakdowns.filter((p) => p.isPaid).length;
+  // RM 0.00 participants can't mark Dah Bayar — count them out so the
+  // host's collection progress can still reach 100%.
+  const activeBreakdowns = allBreakdowns.filter((p) => p.totalSen > 0);
+  const paidCount = activeBreakdowns.filter((p) => p.isPaid).length;
   const unpaidTotalSen = allBreakdowns
     .filter((p) => !p.isPaid)
     .reduce((sum, p) => sum + p.totalSen, 0);
@@ -85,7 +88,9 @@ export function PaySheet({
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Sudah bayar</span>
                   <span className="font-mono font-semibold tabular-nums">
-                    {paidCount}/{allBreakdowns.length} ahli
+                    {activeBreakdowns.length > 0
+                      ? `${paidCount}/${activeBreakdowns.length} ahli`
+                      : "Belum ada tuntutan"}
                   </span>
                 </div>
                 <div className="flex justify-between">

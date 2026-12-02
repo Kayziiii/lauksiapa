@@ -132,6 +132,7 @@ export function CreateBillForm() {
         totalFound += scannedItems.length;
       }
       if (totalFound > 0) {
+        if (error) setError("");
         setScanInfo(`Jumpa ${totalFound} item — semak harga sebelum cipta bil.`);
       }
     } catch {
@@ -163,6 +164,7 @@ export function CreateBillForm() {
   const grandSen = itemsSubtotalSen + scSen + sstSen + effectiveRoundingSen;
 
   function updateItem(idx: number, patch: Partial<DraftItem>) {
+    if (error) setError("");
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   }
 
@@ -273,27 +275,41 @@ export function CreateBillForm() {
         )}
         <div className="flex flex-col gap-1.5">
           <label htmlFor="restaurant-name" className="text-sm font-medium">
-            Nama Kedai
+            Nama Kedai <span className="text-destructive" aria-hidden="true">*</span>
           </label>
           <Input
             id="restaurant-name"
+            required
             value={restaurantName}
-            onChange={(e) => setRestaurantName(e.target.value)}
+            onChange={(e) => {
+              if (error) setError("");
+              setRestaurantName(e.target.value);
+            }}
             placeholder="cth. Restoran Pelita Nasi Kandar"
-            className="h-11"
+            className={cn(
+              "h-11",
+              error && !restaurantName.trim() && "border-destructive",
+            )}
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="host-name" className="text-sm font-medium">
-            Nama Kau (Host)
+            Nama Kau (Host) <span className="text-destructive" aria-hidden="true">*</span>
           </label>
           <Input
             id="host-name"
+            required
             value={hostName}
-            onChange={(e) => setHostName(e.target.value)}
+            onChange={(e) => {
+              if (error) setError("");
+              setHostName(e.target.value);
+            }}
             placeholder="cth. Amin"
-            className="h-11"
+            className={cn(
+              "h-11",
+              error && !hostName.trim() && "border-destructive",
+            )}
           />
         </div>
 
@@ -320,7 +336,10 @@ export function CreateBillForm() {
                 <button
                   type="button"
                   aria-label={`Buang item ${idx + 1}`}
-                  onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                  onClick={() => {
+                    if (error) setError("");
+                    setItems((prev) => prev.filter((_, i) => i !== idx));
+                  }}
                   disabled={items.length === 1}
                   className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-40"
                 >
@@ -337,20 +356,20 @@ export function CreateBillForm() {
                   >
                     <Minus className="size-4" />
                   </button>
-                  <span aria-live="polite" className="w-8 text-center font-mono text-sm tabular-nums">
+                  <span aria-live="polite" className="w-6 text-center font-mono text-sm tabular-nums">
                     {it.qty}
                   </span>
                   <button
                     type="button"
-                    aria-label={`Tambah qty item ${idx + 1}`}
+                    aria-label="Tambah qty item ${idx + 1}"
                     onClick={() => updateItem(idx, { qty: Math.min(99, it.qty + 1) })}
                     className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted"
                   >
                     <Plus className="size-4" />
                   </button>
                 </div>
-                <div className="relative flex-1">
-                  <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                <div className="relative min-w-0 flex-1">
+                  <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-xs text-muted-foreground">
                     RM
                   </span>
                   <Input
@@ -360,7 +379,7 @@ export function CreateBillForm() {
                     onChange={(e) => updateItem(idx, { rm: e.target.value })}
                     placeholder="0.00"
                     className={cn(
-                      "h-11 pl-11 text-right font-mono tabular-nums",
+                      "h-11 pr-2.5 pl-8 text-right font-mono tabular-nums",
                       invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
                       isPriceOverCap(it.rm) && "border-destructive",
                     )}
@@ -392,7 +411,10 @@ export function CreateBillForm() {
             type="button"
             variant="outline"
             className="h-11"
-            onClick={() => setItems((prev) => [...prev, { name: "", qty: 1, rm: "", isShared: false }])}
+            onClick={() => {
+              if (error) setError("");
+              setItems((prev) => [...prev, { name: "", qty: 1, rm: "", isShared: false }]);
+            }}
           >
             <Plus /> Tambah Lauk / Air
           </Button>
@@ -438,14 +460,14 @@ export function CreateBillForm() {
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             <span className="w-24 shrink-0 text-xs text-muted-foreground">Rounding</span>
             <button
               type="button"
               aria-pressed={roundingMode === "none"}
               onClick={() => setRoundingMode("none")}
               className={cn(
-                "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                 roundingMode === "none"
                   ? "border-primary bg-primary/10 font-semibold text-primary"
                   : "border-border text-muted-foreground hover:bg-muted",
@@ -458,7 +480,7 @@ export function CreateBillForm() {
               aria-pressed={roundingMode === "auto"}
               onClick={() => setRoundingMode("auto")}
               className={cn(
-                "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                 roundingMode === "auto"
                   ? "border-primary bg-primary/10 font-semibold text-primary"
                   : "border-border text-muted-foreground hover:bg-muted",
@@ -466,31 +488,39 @@ export function CreateBillForm() {
             >
               Auto 5-sen
             </button>
-            <button
-              type="button"
-              aria-label="Kurangkan rounding 1 sen"
-              onClick={() => {
-                setRoundingMode("manual");
-                setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
-              }}
-              className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
-            >
-              −1
-            </button>
-            <button
-              type="button"
-              aria-label="Tambah rounding 1 sen"
-              onClick={() => {
-                setRoundingMode("manual");
-                setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
-              }}
-              className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
-            >
-              +1
-            </button>
-            <span className="ml-auto shrink-0 font-mono text-sm tabular-nums">
-              {effectiveRoundingSen > 0 ? "+" : ""}
-              {effectiveRoundingSen !== 0 ? formatRM(effectiveRoundingSen).replace("RM ", "") : "0.00"}
+          </div>
+          <div className="flex items-center gap-2 pl-[6.5rem]">
+            <div className="inline-flex items-center rounded-lg border">
+              <button
+                type="button"
+                aria-label="Kurangkan rounding 1 sen"
+                onClick={() => {
+                  setRoundingMode("manual");
+                  setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
+                }}
+                className="h-9 w-9 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+              >
+                −1
+              </button>
+              <span className="min-w-[4.75rem] px-2 text-center font-mono text-xs font-medium tabular-nums">
+                {effectiveRoundingSen === 0
+                  ? "RM 0.00"
+                  : `${effectiveRoundingSen > 0 ? "+" : "-"}${formatRM(Math.abs(effectiveRoundingSen))}`}
+              </span>
+              <button
+                type="button"
+                aria-label="Tambah rounding 1 sen"
+                onClick={() => {
+                  setRoundingMode("manual");
+                  setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
+                }}
+                className="h-9 w-9 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+              >
+                +1
+              </button>
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {roundingMode === "auto" ? "Auto" : roundingMode === "manual" ? "Manual" : "Tiada"}
             </span>
           </div>
           <div className="flex items-baseline justify-between border-dashed pt-2 text-sm">

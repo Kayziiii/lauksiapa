@@ -14,6 +14,11 @@ export default function Home() {
       <DemoBillButton />
 
       <CreateBillForm />
+
+      <footer className="mt-auto border-t border-dashed pt-4 pb-2 text-center text-xs text-muted-foreground">
+        <p className="font-medium text-foreground/80">LaukSiapa · Tanpa daftar, tanpa drama kutip duit.</p>
+        <p className="mt-0.5">Dibina untuk geng bilik dengan ILMU Vision.</p>
+      </footer>
     </main>
   );
 }

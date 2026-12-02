@@ -56,11 +56,27 @@ export function SplitRoom(props: SplitRoomProps) {
 
   const storedMeId = useLocalStorage(ME_KEY(bill.id));
   const [pickedMeId, setPickedMeId] = useState<string | null>(null);
-  const meId = pickedMeId ?? storedMeId;
   // Creator's browser is the trusted Host device; others get a confirmation.
   const isHostDevice = useLocalStorage(`lauksiapa_host_${bill.id}`) === "1";
+  const hostParticipant = participants.find(
+    (p) => p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase(),
+  );
+  // Host device auto-selects the host; no effect (setState-in-render) needed.
+  const meId = pickedMeId ?? storedMeId ?? (isHostDevice ? (hostParticipant?.id ?? null) : null);
   const [confirmHostPill, setConfirmHostPill] = useState(false);
   const [refundDone, setRefundDone] = useState("");
+  const [pickNamePrompt, setPickNamePrompt] = useState(false);
+  const identityCardRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  // Fresh visitors get scrolled to the identity card + prompt, not a dead button.
+  function requireIdentity(): boolean {
+    if (meId) return true;
+    setPickNamePrompt(true);
+    identityCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => nameInputRef.current?.focus({ preventScroll: true }), 350);
+    return false;
+  }
 
   // Race guards: poll results are stale while a mutation is in flight.
   const inFlightRef = useRef(0);
@@ -266,6 +282,7 @@ export function SplitRoom(props: SplitRoomProps) {
         writeLocalStorage(ME_KEY(bill.id), data.participant.id);
         setPickedMeId(data.participant.id);
         setNameInput("");
+        setPickNamePrompt(false);
         applyPayload(data);
         broadcastUpdate();
       }
@@ -378,12 +395,14 @@ export function SplitRoom(props: SplitRoomProps) {
               variant="ghost"
               size="icon"
               aria-label="Balik ke halaman utama"
-              className="size-11 shrink-0"
+              className="-ml-2 size-11 shrink-0"
               render={<Link href="/" />}
             >
               <ArrowLeft className="size-4" />
             </Button>
-            <h1 className="min-w-0 truncate text-lg font-bold">{bill.restaurantName}</h1>
+            <h1 className="min-w-0 line-clamp-2 text-base leading-tight font-bold">
+              {bill.restaurantName}
+            </h1>
           </div>
           <div className="flex shrink-0 gap-1.5">
             {isHost && (
@@ -399,10 +418,13 @@ export function SplitRoom(props: SplitRoomProps) {
             )}
             <Button
               variant="outline"
-              className="h-11"
+              className={cn(
+                "h-11 px-2.5 text-xs font-semibold whitespace-nowrap",
+                copied && "border-settled/50 bg-settled/10 text-settled",
+              )}
               onClick={copyRoomLink}
             >
-              {copied ? <Check /> : <Copy />} Kongsi Link
+              {copied ? <Check className="size-4" /> : <Copy />} {copied ? "Link Disalin!" : "Kongsi Link"}
             </Button>
           </div>
         </div>
@@ -489,9 +511,20 @@ export function SplitRoom(props: SplitRoomProps) {
 
       <div className="flex flex-col gap-4 pt-4 pb-36">
         {/* Zero-login identity strip */}
-        <Card>
+        <Card
+          ref={identityCardRef}
+          className={cn(pickNamePrompt && !me && "border-alert/60 ring-2 ring-alert/50")}
+        >
           <CardContent className="flex flex-wrap items-center gap-2 p-3">
             <span className="text-xs font-medium text-muted-foreground">Siapa kau?</span>
+            {pickNamePrompt && !me && (
+              <p
+                role="status"
+                className="w-full rounded-lg bg-alert/10 px-3 py-2 text-xs font-medium text-alert"
+              >
+                Pilih nama kau atau taip nama baru dulu sebelum tanda lauk.
+              </p>
+            )}
             {participants.map((p) => {
               const isHostPill = p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
               return (
@@ -506,6 +539,7 @@ export function SplitRoom(props: SplitRoomProps) {
                       return;
                     }
                     setPickedMeId(p.id);
+                    setPickNamePrompt(false);
                     writeLocalStorage(ME_KEY(bill.id), p.id);
                   }}
                   className={cn(
@@ -560,6 +594,7 @@ export function SplitRoom(props: SplitRoomProps) {
             )}
             <div className="flex w-full gap-2">
               <Input
+                ref={nameInputRef}
                 aria-label="Nama kau"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
@@ -644,9 +679,10 @@ export function SplitRoom(props: SplitRoomProps) {
                           type="button"
                           aria-label="Tambah tuntutan"
                           disabled={
-                            !meId || (myClaim?.qtyClaimed ?? 0) >= (status?.remainingQty ?? 0) + (myClaim?.qtyClaimed ?? 0)
+                            !!meId && (myClaim?.qtyClaimed ?? 0) >= (status?.remainingQty ?? 0) + (myClaim?.qtyClaimed ?? 0)
                           }
-                          onClick={() =>
+                          onClick={() => {
+                            if (!requireIdentity()) return;
                             void post(
                               "/claim",
                               {
@@ -655,9 +691,12 @@ export function SplitRoom(props: SplitRoomProps) {
                                 qtyClaimed: (myClaim?.qtyClaimed ?? 0) + 1,
                               },
                               optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) + 1),
-                            )
-                          }
-                          className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted disabled:opacity-40"
+                            );
+                          }}
+                          className={cn(
+                            "flex size-11 items-center justify-center rounded-r-lg hover:bg-muted disabled:opacity-40",
+                            !meId && "opacity-75",
+                          )}
                         >
                           <Plus className="size-4" />
                         </button>
@@ -668,8 +707,8 @@ export function SplitRoom(props: SplitRoomProps) {
                       <button
                         type="button"
                         aria-pressed={item.isShared}
-                        disabled={!meId}
-                        onClick={() =>
+                        onClick={() => {
+                          if (!requireIdentity()) return;
                           void post(
                             "/claim",
                             {
@@ -679,9 +718,12 @@ export function SplitRoom(props: SplitRoomProps) {
                               toggleShared: true,
                             },
                             optimisticToggleShared(item.id),
-                          )
-                        }
-                        className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
+                          );
+                        }}
+                        className={cn(
+                          "h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40",
+                          !meId && "opacity-75",
+                        )}
                       >
                         Jadikan Kongsi
                       </button>
@@ -703,8 +745,8 @@ export function SplitRoom(props: SplitRoomProps) {
                       <button
                         type="button"
                         aria-pressed={(myClaim?.qtyClaimed ?? 0) > 0}
-                        disabled={!meId}
-                        onClick={() =>
+                        onClick={() => {
+                          if (!requireIdentity()) return;
                           void post(
                             "/claim",
                             {
@@ -713,21 +755,22 @@ export function SplitRoom(props: SplitRoomProps) {
                               qtyClaimed: (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1,
                             },
                             optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1),
-                          )
-                        }
+                          );
+                        }}
                         className={cn(
                           "h-11 flex-1 rounded-lg border text-sm font-semibold transition-colors disabled:opacity-40",
                           (myClaim?.qtyClaimed ?? 0) > 0
                             ? "border-primary bg-primary text-primary-foreground"
                             : "border-dashed border-border text-foreground hover:bg-muted",
+                          !meId && "opacity-75",
                         )}
                       >
                         {(myClaim?.qtyClaimed ?? 0) > 0 ? "Dituntut ✓ (tap untuk buang)" : "Tanda lauk ni"}
                       </button>
                       <button
                         type="button"
-                        disabled={!meId}
-                        onClick={() =>
+                        onClick={() => {
+                          if (!requireIdentity()) return;
                           void post(
                             "/claim",
                             {
@@ -737,9 +780,12 @@ export function SplitRoom(props: SplitRoomProps) {
                               toggleShared: true,
                             },
                             optimisticToggleShared(item.id),
-                          )
-                        }
-                        className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
+                          );
+                        }}
+                        className={cn(
+                          "h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40",
+                          !meId && "opacity-75",
+                        )}
                       >
                         Batal Kongsi
                       </button>
@@ -757,8 +803,8 @@ export function SplitRoom(props: SplitRoomProps) {
                     <button
                       type="button"
                       aria-pressed={(myClaim?.qtyClaimed ?? 0) > 0}
-                      disabled={!meId}
-                      onClick={() =>
+                      onClick={() => {
+                        if (!requireIdentity()) return;
                         void post(
                           "/claim",
                           {
@@ -767,13 +813,14 @@ export function SplitRoom(props: SplitRoomProps) {
                             qtyClaimed: (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1,
                           },
                           optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1),
-                        )
-                      }
+                        );
+                      }}
                       className={cn(
                         "h-11 rounded-lg border text-sm font-semibold transition-colors disabled:opacity-40",
                         (myClaim?.qtyClaimed ?? 0) > 0
                           ? "border-primary bg-primary text-primary-foreground"
                           : "border-dashed border-border text-foreground hover:bg-muted",
+                        !meId && "opacity-75",
                       )}
                     >
                       {(myClaim?.qtyClaimed ?? 0) > 0 ? "Dituntut ✓ (tap untuk buang)" : "Tanda lauk ni"}
@@ -803,7 +850,19 @@ export function SplitRoom(props: SplitRoomProps) {
             <CardTitle>Semua Orang & Status Bayar</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-2.5">
-            {calc.participants.map((p) => (
+            {calc.participants.map((p) => {
+              const isHostRow =
+                p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
+              const statusBadge = isHostRow
+                ? p.totalSen === 0
+                  ? { label: "Host · Tiada Lauk", cls: "border-border text-muted-foreground" }
+                  : { label: "Host · Dah Bayar ✅", cls: "border-settled/40 text-settled" }
+                : p.isPaid
+                  ? { label: "Dah Bayar ✅", cls: "border-settled/40 text-settled" }
+                  : p.totalSen === 0
+                    ? { label: "Belum Tuntut", cls: "border-border text-muted-foreground" }
+                    : { label: "Belum Bayar", cls: "border-alert/40 text-alert" };
+              return (
               <div
                 key={p.participantId}
                 className="flex items-center justify-between gap-2 border-b border-dashed pb-2.5 last:border-0 last:pb-0"
@@ -811,14 +870,8 @@ export function SplitRoom(props: SplitRoomProps) {
                 <div className="flex min-w-0 flex-col">
                   <span className="truncate text-sm font-medium">{p.name}</span>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "w-fit",
-                        p.isPaid ? "border-settled/40 text-settled" : "border-alert/40 text-alert",
-                      )}
-                    >
-                      {p.isPaid ? "Dah Bayar ✅" : "Belum Bayar"}
+                    <Badge variant="outline" className={cn("w-fit", statusBadge.cls)}>
+                      {statusBadge.label}
                     </Badge>
                     {overpaidAlerts[p.participantId] && (
                       <div className="flex flex-wrap items-center gap-1">
@@ -857,9 +910,7 @@ export function SplitRoom(props: SplitRoomProps) {
                       </Button>
                     )}
                     {isHost &&
-                      !(
-                        p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase()
-                      ) &&
+                      !isHostRow &&
                       !p.isPaid &&
                       p.totalSen === 0 && (
                         <Button
@@ -875,7 +926,8 @@ export function SplitRoom(props: SplitRoomProps) {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </CardContent>
         </Card>
       </div>
@@ -883,21 +935,43 @@ export function SplitRoom(props: SplitRoomProps) {
       {/* Sticky bottom bar */}
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-dashed bg-background/95 backdrop-blur">
         <div className="mx-auto flex w-full max-w-md items-center justify-between gap-3 px-4 py-3">
-          <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">
-              {isHost ? "Bahagian Kau (Host)" : "Total Kau"}
-            </span>
-            <span className="font-mono text-xl font-bold tabular-nums">
-              {formatRM(myCalc?.totalSen ?? 0)}
-            </span>
-          </div>
-          <Button
-            className="h-12 px-6 text-base font-semibold"
-            disabled={!me}
-            onClick={() => setPayOpen(true)}
-          >
-            {isHost ? "Ringkasan Host →" : "Bayar Sekarang →"}
-          </Button>
+          {!me ? (
+            <>
+              <div className="flex flex-col">
+                <span className="text-xs text-muted-foreground">Belum pilih nama</span>
+                <span className="text-sm font-semibold">Pilih nama kau dulu</span>
+              </div>
+              <Button
+                className="h-12 px-5 text-sm font-semibold"
+                onClick={() => requireIdentity()}
+              >
+                Pilih Nama ↑
+              </Button>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-col">
+                <span className="text-xs text-muted-foreground">
+                  {isHost ? "Bahagian Kau (Host)" : "Total Kau"}
+                </span>
+                <span className="font-mono text-xl font-bold tabular-nums">
+                  {formatRM(myCalc?.totalSen ?? 0)}
+                </span>
+              </div>
+              {!isHost && (myCalc?.totalSen ?? 0) === 0 && !me.isPaid ? (
+                <Button variant="secondary" className="h-12 px-5 text-sm font-semibold" disabled>
+                  Tanda Lauk Dulu
+                </Button>
+              ) : (
+                <Button
+                  className="h-12 px-6 text-base font-semibold"
+                  onClick={() => setPayOpen(true)}
+                >
+                  {isHost ? "Ringkasan Host →" : "Bayar Sekarang →"}
+                </Button>
+              )}
+            </>
+          )}
         </div>
       </div>
 
