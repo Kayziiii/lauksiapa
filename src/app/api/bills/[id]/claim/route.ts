@@ -1,4 +1,10 @@
-import { badRequest, loadBillResponse, notFound, serverError } from "@/lib/api";
+import {
+  badRequest,
+  loadBillResponse,
+  notFound,
+  resetPaidIfTotalIncreased,
+  serverError,
+} from "@/lib/api";
 import { getBillStore } from "@/lib/store";
 
 interface ClaimBody {
@@ -17,16 +23,16 @@ export async function POST(request: Request, ctx: RouteContext<"/api/bills/[id]/
     if (!itemId || !participantId) return badRequest("itemId dan participantId wajib ada");
 
     const store = getBillStore();
-    const snapshot = await store.getBill(id);
-    if (!snapshot) return notFound();
-    const item = snapshot.items.find((i) => i.id === itemId);
+    const before = await store.getBill(id);
+    if (!before) return notFound();
+    const item = before.items.find((i) => i.id === itemId);
     if (!item) return badRequest("Item tak jumpa");
-    if (!snapshot.participants.some((p) => p.id === participantId)) {
+    if (!before.participants.some((p) => p.id === participantId)) {
       return badRequest("Participant tak jumpa");
     }
 
     if (body?.toggleShared === true) {
-      await store.updateItems(id, snapshot.items.map((i) =>
+      await store.updateItems(id, before.items.map((i) =>
         i.id === itemId ? { ...i, isShared: !i.isShared } : i,
       ));
     } else {
@@ -37,7 +43,8 @@ export async function POST(request: Request, ctx: RouteContext<"/api/bills/[id]/
       await store.upsertClaim(id, itemId, participantId, qty);
     }
 
-    const res = await loadBillResponse(id);
+    const resetIds = await resetPaidIfTotalIncreased(store, id, before, await store.getBill(id) ?? before);
+    const res = await loadBillResponse(id, resetIds);
     if (!res) return notFound();
     return Response.json(res);
   } catch (e) {

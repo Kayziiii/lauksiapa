@@ -1,8 +1,5 @@
-import { redirect } from "next/navigation";
 import { CreateBillForm } from "@/components/create-bill-form";
-import { Button } from "@/components/ui/button";
-import { getBillStore } from "@/lib/store";
-import { createSampleBill } from "@/lib/sample-bill";
+import { DemoBillButton } from "@/components/demo-bill-button";
 
 export default function Home() {
   return (
@@ -14,17 +11,7 @@ export default function Home() {
         </p>
       </header>
 
-      <form
-        action={async () => {
-          "use server";
-          const bill = await getBillStore().seedBill(createSampleBill());
-          redirect(`/b/${bill.id}`);
-        }}
-      >
-        <Button type="submit" variant="outline" className="h-11 w-full text-base font-semibold">
-          🍛 Cuba Resit Mamak Contoh (Demo 10 Saat)
-        </Button>
-      </form>
+      <DemoBillButton />
 
       <CreateBillForm />
     </main>

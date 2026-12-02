@@ -73,6 +73,7 @@ export function CreateBillForm() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState("");
   const [scanInfo, setScanInfo] = useState("");
   const [scanError, setScanError] = useState("");
 
@@ -109,44 +110,60 @@ export function CreateBillForm() {
     }
   }
 
-  async function scanReceipt(file: File) {
+  async function scanReceipts(files: File[]) {
+    if (files.length === 0) return;
     setScanInfo("");
     setScanError("");
     setScanning(true);
+    let totalFound = 0;
     try {
-      const imageDataUrl = await compressReceiptImage(file);
-      const res = await fetch("/api/parse-receipt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageDataUrl }),
-      });
-      const data = (await res.json()) as ScannedReceipt & { error?: string };
-      if (!res.ok) {
-        // Non-blocking: user falls straight into manual edit.
-        setScanError(data.error ?? "Resit tak dapat dibaca — isi manual dulu ya.");
-        return;
-      }
-      const scannedItems = data.items ?? [];
-      if (scannedItems.length > 0) {
-        setItems(
-          scannedItems.map((it) => ({
+      for (let i = 0; i < files.length; i++) {
+        setScanProgress(`Membaca gambar ${i + 1}/${files.length} dengan ILMU Vision…`);
+        const imageDataUrl = await compressReceiptImage(files[i]);
+        const res = await fetch("/api/parse-receipt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageDataUrl }),
+        });
+        const data = (await res.json()) as ScannedReceipt & { error?: string };
+        if (!res.ok) {
+          // Non-blocking: user falls straight into manual edit.
+          setScanError(data.error ?? "Resit tak dapat dibaca — isi manual dulu ya.");
+          continue;
+        }
+        const scannedItems = data.items ?? [];
+        if (scannedItems.length > 0) {
+          const mapped = scannedItems.map((it) => ({
             name: it.name,
             qty: it.qty,
             rm: (it.totalPriceSen / 100).toFixed(2),
             isShared: it.isShared,
-          })),
-        );
+          }));
+          setItems((prev) => {
+            // Drop the untouched placeholder row before merging new items.
+            const existing = prev.filter((it) => it.name.trim() || it.rm.trim());
+            return [...existing, ...mapped];
+          });
+        }
+        // First non-empty name wins; later photos only add items.
+        setRestaurantName((prev) => prev.trim() || data.restaurantName || "");
+        // A later photo (receipt bottom) may carry the charges the top one lacked.
+        if ((data.serviceChargeBps ?? 0) > 0) setServiceChargeBps(data.serviceChargeBps!);
+        if ((data.sstBps ?? 0) > 0) setSstBps(data.sstBps!);
+        totalFound += scannedItems.length;
       }
-      if (data.restaurantName) setRestaurantName(data.restaurantName);
-      if (typeof data.serviceChargeBps === "number") setServiceChargeBps(data.serviceChargeBps);
-      if (typeof data.sstBps === "number") setSstBps(data.sstBps);
-      setScanInfo(`Jumpa ${scannedItems.length} item — semak harga sebelum cipta bil.`);
+      if (totalFound > 0) {
+        setScanInfo(`Jumpa ${totalFound} item — semak harga sebelum cipta bil.`);
+      }
     } catch {
       setScanError("Resit tak dapat dibaca — isi manual dulu ya.");
     } finally {
+      setScanProgress("");
       setScanning(false);
     }
   }
+
+  const hasScannedOrItems = scanInfo !== "" || items.some((it) => it.name.trim() || it.rm.trim());
 
   const itemsSubtotalSen = items.reduce(
     (sum, it) => sum + Math.round((parseFloat(it.rm) || 0) * 100),
@@ -214,10 +231,11 @@ export function CreateBillForm() {
           ref={receiptRef}
           type="file"
           accept="image/*"
+          multiple
           className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void scanReceipt(file);
+            const files = Array.from(e.target.files ?? []);
+            if (files.length > 0) void scanReceipts(files);
             e.target.value = "";
           }}
         />
@@ -227,8 +245,18 @@ export function CreateBillForm() {
           disabled={scanning}
           onClick={() => receiptRef.current?.click()}
         >
-          <Camera /> {scanning ? "Membaca resit dengan ILMU Vision…" : "📸 Scan / Upload Resit (ILMU Vision)"}
+          <Camera /> {scanning ? (scanProgress || "Membaca resit…") : "Scan / Upload Resit (ILMU Vision)"}
         </Button>
+        {hasScannedOrItems && !scanning && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11"
+            onClick={() => receiptRef.current?.click()}
+          >
+            <Plus /> Tambah Gambar Resit
+          </Button>
+        )}
         {scanInfo && (
           <Badge variant="outline" className="w-fit border-settled/40 text-settled">
             {scanInfo}

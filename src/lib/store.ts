@@ -23,6 +23,7 @@ export interface BillStore {
   updateBill(billId: string, patch: Partial<Bill>): Promise<Bill | null>;
   upsertParticipant(billId: string, name: string): Promise<BillParticipant | null>;
   togglePaid(billId: string, participantId: string): Promise<BillParticipant | null>;
+  setPaid(billId: string, participantId: string, isPaid: boolean): Promise<void>;
   upsertClaim(billId: string, itemId: string, participantId: string, qtyClaimed: number): Promise<void>;
   updateItems(billId: string, items: BillItem[]): Promise<void>;
 }
@@ -149,6 +150,16 @@ export class LocalJsonBillStore implements BillStore {
     list[idx] = { ...list[idx], isPaid: !list[idx].isPaid };
     await this.write(db);
     return list[idx];
+  }
+
+  async setPaid(billId: string, participantId: string, isPaid: boolean): Promise<void> {
+    const db = await this.read();
+    if (!db.bills[billId]) return;
+    const list = db.participants[billId] ?? [];
+    const idx = list.findIndex((p) => p.id === participantId);
+    if (idx === -1) return;
+    list[idx] = { ...list[idx], isPaid };
+    await this.write(db);
   }
 
   async upsertClaim(
@@ -486,6 +497,15 @@ export class SupabaseBillStore implements BillStore {
       isPaid: !data.is_paid,
       createdAt: data.created_at,
     };
+  }
+
+  async setPaid(billId: string, participantId: string, isPaid: boolean): Promise<void> {
+    const { error } = await this.client
+      .from("bill_participants")
+      .update({ is_paid: isPaid })
+      .eq("id", participantId)
+      .eq("bill_id", billId);
+    if (error) throw new Error(`Supabase set paid: ${error.message}`);
   }
 
   async upsertClaim(

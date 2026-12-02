@@ -1,4 +1,10 @@
-import { badRequest, loadBillResponse, notFound, serverError } from "@/lib/api";
+import {
+  badRequest,
+  loadBillResponse,
+  notFound,
+  resetPaidIfTotalIncreased,
+  serverError,
+} from "@/lib/api";
 import { getBillStore } from "@/lib/store";
 import type { BillItem } from "@/lib/types";
 
@@ -71,7 +77,8 @@ export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]
       await store.updateItems(id, items);
     }
 
-    const res = await loadBillResponse(id);
+    const resetIds = await resetPaidIfTotalIncreased(store, id, snapshot, await store.getBill(id) ?? snapshot);
+    const res = await loadBillResponse(id, resetIds);
     if (!res) return notFound();
     return Response.json(res);
   } catch (e) {

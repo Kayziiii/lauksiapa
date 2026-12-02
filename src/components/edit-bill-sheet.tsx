@@ -91,13 +91,17 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="bottom" className="mx-auto max-h-[90dvh] max-w-md overflow-y-auto">
-        <SheetHeader>
+      <SheetContent
+        side="bottom"
+        className="mx-auto flex max-h-[88dvh] max-w-md flex-col gap-0 overflow-hidden p-0"
+      >
+        <SheetHeader className="shrink-0 border-b border-dashed px-4 py-3.5 pr-14">
           <SheetTitle>Edit Resit</SheetTitle>
           <SheetDescription>Fix typo, harga atau qty lauk yang tertinggal.</SheetDescription>
         </SheetHeader>
 
-        <div className="flex flex-col gap-4 px-4 pb-4">
+        <div className="flex-1 overflow-y-auto px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
+          <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="edit-restaurant" className="text-sm font-medium">
               Nama Kedai
@@ -236,6 +240,7 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
           <Button className="h-12 text-base font-semibold" disabled={saving} onClick={save}>
             <Check /> Simpan Edit
           </Button>
+          </div>
         </div>
       </SheetContent>
     </Sheet>

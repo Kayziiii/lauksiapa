@@ -67,3 +67,6 @@ create policy "anon full access bill_participants" on bill_participants
 drop policy if exists "anon full access bill_claims" on bill_claims;
 create policy "anon full access bill_claims" on bill_claims
   for all to anon using (true) with check (true);
+
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.bills, public.bill_items, public.bill_participants, public.bill_claims to anon, authenticated;

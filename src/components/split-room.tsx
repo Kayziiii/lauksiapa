@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, Minus, Plus, Pencil, Share2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, Check, ChevronDown, ChevronUp, Copy, Minus, Plus, Pencil, Share2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "cn";
-import { formatRM } from "@/lib/calc";
+import { calculateBill, formatRM } from "@/lib/calc";
 import type { Bill, BillCalculation, BillClaim, BillItem, BillParticipant } from "@/lib/types";
 import { EditBillSheet } from "@/components/edit-bill-sheet";
 import { PaySheet } from "@/components/pay-sheet";
@@ -22,7 +23,7 @@ interface SplitRoomProps {
   calc: BillCalculation;
 }
 
-type ApiPayload = SplitRoomProps;
+type ApiPayload = SplitRoomProps & { resetPaidParticipantIds?: string[] };
 
 const ME_KEY = (billId: string) => `lauksiapa_me_${billId}`;
 
@@ -34,18 +35,46 @@ export function SplitRoom(props: SplitRoomProps) {
   const [payOpen, setPayOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [unclaimedOpen, setUnclaimedOpen] = useState(false);
+  const [mutationError, setMutationError] = useState("");
+  const [resetNotice, setResetNotice] = useState(false);
 
   const storedMeId = useLocalStorage(ME_KEY(bill.id));
   const [pickedMeId, setPickedMeId] = useState<string | null>(null);
   const meId = pickedMeId ?? storedMeId;
 
-  const applyPayload = useCallback((data: ApiPayload) => setState(data), []);
+  // Race guards: poll results are stale while a mutation is in flight.
+  const inFlightRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+
+  const recompute = useCallback(
+    (next: Omit<SplitRoomProps, "calc">): SplitRoomProps => ({
+      ...next,
+      calc: calculateBill(next.bill, next.items, next.participants, next.claims),
+    }),
+    [],
+  );
+
+  const applyPayload = useCallback(
+    (data: ApiPayload) => {
+      setState({ bill: data.bill, items: data.items, participants: data.participants, claims: data.claims, calc: data.calc });
+      if (meId && (data.resetPaidParticipantIds ?? []).includes(meId)) {
+        setResetNotice(true);
+      }
+    },
+    [meId],
+  );
 
   const refresh = useCallback(async () => {
-    if (document.hidden) return;
+    if (document.hidden || inFlightRef.current > 0) return;
+    const seqAtStart = mutationSeqRef.current;
     try {
       const res = await fetch(`/api/bills/${bill.id}`, { cache: "no-store" });
-      if (res.ok) applyPayload((await res.json()) as ApiPayload);
+      // A mutation landed while this GET was in flight — its optimistic state
+      // (or its own response) is newer than this snapshot.
+      if (res.ok && mutationSeqRef.current === seqAtStart && inFlightRef.current === 0) {
+        applyPayload((await res.json()) as ApiPayload);
+      }
     } catch {
       /* transient network error -> keep last state, next poll retries */
     }
@@ -57,20 +86,42 @@ export function SplitRoom(props: SplitRoomProps) {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  async function post(path: string, body: object) {
+  // Claim / kongsi / pay mutations: optimistic first, reconcile after.
+  async function post(
+    path: string,
+    body: object,
+    optimistic: (prev: Omit<SplitRoomProps, "calc">) => Omit<SplitRoomProps, "calc">,
+  ) {
+    const prev = { bill, items, participants, claims };
+    setState(recompute(optimistic({ ...prev })));
+    inFlightRef.current += 1;
+    mutationSeqRef.current += 1;
+    const seq = mutationSeqRef.current;
+    setMutationError("");
     try {
       const res = await fetch(`/api/bills/${bill.id}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (res.ok) applyPayload((await res.json()) as ApiPayload);
+      if (res.ok && mutationSeqRef.current === seq) {
+        applyPayload((await res.json()) as ApiPayload);
+      } else if (!res.ok) {
+        setState(recompute(prev));
+        setMutationError("Tak dapat simpan tuntutan — cuba lagi.");
+      }
     } catch {
-      /* transient network error -> next poll restores state */
+      if (mutationSeqRef.current === seq) {
+        setState(recompute(prev));
+        setMutationError("Tak dapat simpan tuntutan — cuba lagi.");
+      }
+    } finally {
+      inFlightRef.current -= 1;
     }
   }
 
   async function patch(body: object) {
+    setMutationError("");
     try {
       const res = await fetch(`/api/bills/${bill.id}`, {
         method: "PATCH",
@@ -106,6 +157,7 @@ export function SplitRoom(props: SplitRoomProps) {
   }
 
   const me = participants.find((p) => p.id === meId) ?? null;
+  const isHost = !!me && me.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
   const myCalc = calc.participants.find((p) => p.participantId === meId) ?? null;
   const progressPct =
     calc.grandTotalSen > 0
@@ -161,12 +213,57 @@ export function SplitRoom(props: SplitRoomProps) {
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
   }
 
+  // Optimistic helpers: pure snapshot transforms for claims/items/participants.
+  function optimisticClaim(
+    itemId: string,
+    participantId: string | null,
+    qtyClaimed: number,
+  ) {
+    return (prev: Omit<SplitRoomProps, "calc">) => {
+      const others = prev.claims.filter(
+        (c) => !(c.itemId === itemId && c.participantId === participantId),
+      );
+      const claims =
+        qtyClaimed > 0 && participantId
+          ? [...others, { id: `optimistic-${itemId}-${participantId}`, billId: prev.bill.id, itemId, participantId, qtyClaimed }]
+          : others;
+      return { ...prev, claims };
+    };
+  }
+
+  function optimisticToggleShared(itemId: string) {
+    return (prev: Omit<SplitRoomProps, "calc">) => ({
+      ...prev,
+      items: prev.items.map((it) => (it.id === itemId ? { ...it, isShared: !it.isShared } : it)),
+    });
+  }
+
+  function optimisticTogglePaid(participantId: string) {
+    return (prev: Omit<SplitRoomProps, "calc">) => ({
+      ...prev,
+      participants: prev.participants.map((p) =>
+        p.id === participantId ? { ...p, isPaid: !p.isPaid } : p,
+      ),
+    });
+  }
+
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pb-28">
       {/* Sticky top bar */}
-      <div className="sticky top-0 z-20 -mx-4 border-b border-dashed bg-background/95 px-4 py-3 backdrop-blur">
+      <div className="sticky top-0 z-30 -mx-4 border-b border-dashed bg-background px-4 py-3 shadow-xs">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="min-w-0 truncate text-lg font-bold">{bill.restaurantName}</h1>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Balik ke halaman utama"
+              className="size-11 shrink-0"
+              render={<Link href="/" />}
+            >
+              <ArrowLeft className="size-4" />
+            </Button>
+            <h1 className="min-w-0 truncate text-lg font-bold">{bill.restaurantName}</h1>
+          </div>
           <div className="flex shrink-0 gap-1.5">
             <Button
               variant="outline"
@@ -193,17 +290,43 @@ export function SplitRoom(props: SplitRoomProps) {
           </span>
         </div>
         <Progress value={progressPct} aria-label="Progress tuntutan bil" className="mt-1.5" />
-        {unclaimedList.length > 0 && (
-          <p
-            role="status"
-            className="mt-2 rounded-lg bg-alert/10 px-3 py-2 text-xs leading-relaxed text-alert"
-          >
-            <span className="font-semibold">Belum Ada Tuan:</span> {unclaimedList.join(", ")}
+        {mutationError && (
+          <p role="alert" className="mt-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {mutationError}
           </p>
+        )}
+        {resetNotice && meId && (
+          <p role="status" className="mt-2 rounded-lg bg-alert/10 px-3 py-2 text-xs leading-relaxed text-alert">
+            Jumlah kau naik! Status bayaran ditukar ke Belum Bayar — sila semak baki baru.
+          </p>
+        )}
+        {unclaimedList.length > 0 && (
+          <div className="mt-2">
+            <button
+              type="button"
+              aria-expanded={unclaimedOpen}
+              onClick={() => setUnclaimedOpen((v) => !v)}
+              className="flex w-full items-center justify-between rounded-lg bg-alert/10 px-3 py-2 text-xs font-semibold text-alert"
+            >
+              <span>Belum Ada Tuan: {unclaimedList.length} item</span>
+              <span className="flex items-center gap-0.5">
+                {unclaimedOpen ? "Tutup" : "Lihat"}{" "}
+                {unclaimedOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              </span>
+            </button>
+            {unclaimedOpen && (
+              <p
+                role="status"
+                className="max-h-36 overflow-y-auto rounded-lg bg-alert/10 px-3 py-2 text-xs leading-relaxed text-alert"
+              >
+                {unclaimedList.join(", ")}
+              </p>
+            )}
+          </div>
         )}
       </div>
 
-      <div className="flex flex-col gap-4 py-4">
+      <div className="flex flex-col gap-4 pt-4 pb-36">
         {/* Zero-login identity strip */}
         <Card>
           <CardContent className="flex flex-wrap items-center gap-2 p-3">
@@ -292,11 +415,15 @@ export function SplitRoom(props: SplitRoomProps) {
                           aria-label="Kurang tuntutan"
                           disabled={!meId || (myClaim?.qtyClaimed ?? 0) <= 0}
                           onClick={() =>
-                            void post("/claim", {
-                              itemId: item.id,
-                              participantId: meId,
-                              qtyClaimed: Math.max(0, (myClaim?.qtyClaimed ?? 0) - 1),
-                            })
+                            void post(
+                              "/claim",
+                              {
+                                itemId: item.id,
+                                participantId: meId,
+                                qtyClaimed: Math.max(0, (myClaim?.qtyClaimed ?? 0) - 1),
+                              },
+                              optimisticClaim(item.id, meId, Math.max(0, (myClaim?.qtyClaimed ?? 0) - 1)),
+                            )
                           }
                           className="flex size-11 items-center justify-center rounded-l-lg hover:bg-muted disabled:opacity-40"
                         >
@@ -312,11 +439,15 @@ export function SplitRoom(props: SplitRoomProps) {
                             !meId || (myClaim?.qtyClaimed ?? 0) >= (status?.remainingQty ?? 0) + (myClaim?.qtyClaimed ?? 0)
                           }
                           onClick={() =>
-                            void post("/claim", {
-                              itemId: item.id,
-                              participantId: meId,
-                              qtyClaimed: (myClaim?.qtyClaimed ?? 0) + 1,
-                            })
+                            void post(
+                              "/claim",
+                              {
+                                itemId: item.id,
+                                participantId: meId,
+                                qtyClaimed: (myClaim?.qtyClaimed ?? 0) + 1,
+                              },
+                              optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) + 1),
+                            )
                           }
                           className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted disabled:opacity-40"
                         >
@@ -331,12 +462,16 @@ export function SplitRoom(props: SplitRoomProps) {
                         aria-pressed={item.isShared}
                         disabled={!meId}
                         onClick={() =>
-                          void post("/claim", {
-                            itemId: item.id,
-                            participantId: meId,
-                            qtyClaimed: 1,
-                            toggleShared: true,
-                          })
+                          void post(
+                            "/claim",
+                            {
+                              itemId: item.id,
+                              participantId: meId,
+                              qtyClaimed: 1,
+                              toggleShared: true,
+                            },
+                            optimisticToggleShared(item.id),
+                          )
                         }
                         className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
                       >
@@ -356,21 +491,51 @@ export function SplitRoom(props: SplitRoomProps) {
                     <p className="text-xs font-medium text-alert">
                       Kongsi semua {item.qty} unit
                     </p>
-                    <button
-                      type="button"
-                      disabled={!meId}
-                      onClick={() =>
-                        void post("/claim", {
-                          itemId: item.id,
-                          participantId: meId,
-                          qtyClaimed: 1,
-                          toggleShared: true,
-                        })
-                      }
-                      className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
-                    >
-                      Batal Kongsi
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={(myClaim?.qtyClaimed ?? 0) > 0}
+                        disabled={!meId}
+                        onClick={() =>
+                          void post(
+                            "/claim",
+                            {
+                              itemId: item.id,
+                              participantId: meId,
+                              qtyClaimed: (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1,
+                            },
+                            optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1),
+                          )
+                        }
+                        className={cn(
+                          "h-11 flex-1 rounded-lg border text-sm font-semibold transition-colors disabled:opacity-40",
+                          (myClaim?.qtyClaimed ?? 0) > 0
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-dashed border-border text-foreground hover:bg-muted",
+                        )}
+                      >
+                        {(myClaim?.qtyClaimed ?? 0) > 0 ? "Dituntut ✓ (tap untuk buang)" : "Tanda lauk ni"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!meId}
+                        onClick={() =>
+                          void post(
+                            "/claim",
+                            {
+                              itemId: item.id,
+                              participantId: meId,
+                              qtyClaimed: 1,
+                              toggleShared: true,
+                            },
+                            optimisticToggleShared(item.id),
+                          )
+                        }
+                        className="h-11 rounded-lg border border-dashed px-3 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
+                      >
+                        Batal Kongsi
+                      </button>
+                    </div>
                     {claimerNames.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {claimerNames.map((n) => (
@@ -386,11 +551,15 @@ export function SplitRoom(props: SplitRoomProps) {
                       aria-pressed={(myClaim?.qtyClaimed ?? 0) > 0}
                       disabled={!meId}
                       onClick={() =>
-                        void post("/claim", {
-                          itemId: item.id,
-                          participantId: meId,
-                          qtyClaimed: (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1,
-                        })
+                        void post(
+                          "/claim",
+                          {
+                            itemId: item.id,
+                            participantId: meId,
+                            qtyClaimed: (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1,
+                          },
+                          optimisticClaim(item.id, meId, (myClaim?.qtyClaimed ?? 0) > 0 ? 0 : 1),
+                        )
                       }
                       className={cn(
                         "h-11 rounded-lg border text-sm font-semibold transition-colors disabled:opacity-40",
@@ -468,7 +637,9 @@ export function SplitRoom(props: SplitRoomProps) {
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-dashed bg-background/95 backdrop-blur">
         <div className="mx-auto flex w-full max-w-md items-center justify-between gap-3 px-4 py-3">
           <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">Total Kau</span>
+            <span className="text-xs text-muted-foreground">
+              {isHost ? "Bahagian Kau (Host)" : "Total Kau"}
+            </span>
             <span className="font-mono text-xl font-bold tabular-nums">
               {formatRM(myCalc?.totalSen ?? 0)}
             </span>
@@ -478,7 +649,7 @@ export function SplitRoom(props: SplitRoomProps) {
             disabled={!me}
             onClick={() => setPayOpen(true)}
           >
-            Bayar Sekarang →
+            {isHost ? "Ringkasan Host →" : "Bayar Sekarang →"}
           </Button>
         </div>
       </div>
@@ -488,9 +659,17 @@ export function SplitRoom(props: SplitRoomProps) {
           bill={bill}
           items={items}
           myBreakdown={myCalc}
+          allBreakdowns={calc.participants}
+          isHost={isHost}
           open={payOpen}
           onOpenChange={setPayOpen}
-          onPaid={() => void post("/pay", { participantId: me.id })}
+          onPaid={() =>
+            void post(
+              "/pay",
+              { participantId: me.id },
+              optimisticTogglePaid(me.id),
+            )
+          }
         />
       )}
       <EditBillSheet
