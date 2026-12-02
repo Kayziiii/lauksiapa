@@ -6,6 +6,7 @@ import {
   serverError,
 } from "@/lib/api";
 import { getBillStore } from "@/lib/store";
+import { verifyHostToken } from "@/lib/host-token";
 import { MAX_ITEM_SEN } from "@/lib/parse-sen";
 import type { BillItem } from "@/lib/types";
 
@@ -41,6 +42,10 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/bills/[id]"
 export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]">) {
   const { id } = await ctx.params;
   try {
+    if (!verifyHostToken(id, request.headers.get("x-host-token"))) {
+      return Response.json({ error: "Hanya Host asal boleh edit resit ni." }, { status: 403 });
+    }
+
     const store = getBillStore();
     const snapshot = await store.getBill(id);
     if (!snapshot) return notFound();

@@ -10,7 +10,12 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import { computeBnmRoundingSen, formatRM } from "@/lib/calc";
 import { compressQrImage, compressReceiptImage } from "@/lib/compress-image";
-import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
+import {
+  isPriceOverCap,
+  parsePositiveSen,
+  priceErrorMessage,
+  validatePriceInput,
+} from "@/lib/parse-sen";
 import { useLocalStorageJson, writeLocalStorage } from "@/lib/use-local-storage";
 
 interface DraftItem {
@@ -154,12 +159,15 @@ export function CreateBillForm() {
   const scSen = Math.round((itemsSubtotalSen * serviceChargeBps) / 10000);
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
   // "auto" recomputes live so editing a price never leaves a stale delta.
-  const autoRoundingSen = computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen);
+  // Manual negative rounding is clamped so the total never dips below zero.
+  const preRoundingSen = itemsSubtotalSen + scSen + sstSen;
+  const minRoundingSen = Math.max(-5, -preRoundingSen);
+  const autoRoundingSen = computeBnmRoundingSen(preRoundingSen);
   const effectiveRoundingSen =
     roundingMode === "auto"
       ? autoRoundingSen
       : roundingMode === "manual"
-        ? manualRoundingSen
+        ? Math.max(minRoundingSen, Math.min(5, manualRoundingSen))
         : 0;
   const grandSen = itemsSubtotalSen + scSen + sstSen + effectiveRoundingSen;
 
@@ -168,13 +176,13 @@ export function CreateBillForm() {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   }
 
-  // A row is invalid when partially filled but missing a name or a positive price.
+  // A row is invalid when the price text is malformed OR partially filled
+  // without a name/price.
   function rowIsInvalid(it: DraftItem): boolean {
+    if (validatePriceInput(it.rm).error !== null) return it.rm.trim() !== "";
     const filled = it.name.trim() !== "" || it.rm.trim() !== "";
     return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
   }
-  const hasInvalidRow = items.some(rowIsInvalid);
-  const hasOverCapRow = items.some((it) => isPriceOverCap(it.rm));
 
   async function submit() {
     setError("");
@@ -182,6 +190,9 @@ export function CreateBillForm() {
       setError("Isi nama kedai dan nama kau dulu.");
       return;
     }
+    const firstPriceError = items
+      .map((it) => validatePriceInput(it.rm).error)
+      .find((e) => e !== null);
     const payloadItems = items
       .filter((it) => it.name.trim() || it.rm.trim())
       .map((it) => ({
@@ -191,11 +202,11 @@ export function CreateBillForm() {
         isShared: it.isShared,
       }))
       .filter((it) => it.name !== "" && it.totalPriceSen > 0);
-    if (hasOverCapRow) {
-      setError("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+    if (firstPriceError) {
+      setError(priceErrorMessage(firstPriceError) ?? "Harga tak sah.");
       return;
     }
-    if (hasInvalidRow || payloadItems.length === 0) {
+    if (payloadItems.length === 0 || items.some(rowIsInvalid)) {
       setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
       return;
     }
@@ -217,9 +228,12 @@ export function CreateBillForm() {
           items: payloadItems,
         }),
       });
-      const data = (await res.json()) as { billId?: string; error?: string };
+      const data = (await res.json()) as { billId?: string; hostToken?: string; error?: string };
       if (!res.ok || !data.billId) throw new Error(data.error ?? "Cipta bil gagal");
       writeLocalStorage(`lauksiapa_host_${data.billId}`, "1");
+      if (data.hostToken) {
+        writeLocalStorage(`lauksiapa_host_token_${data.billId}`, data.hostToken);
+      }
       router.push(`/b/${data.billId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cipta bil gagal");
@@ -317,6 +331,7 @@ export function CreateBillForm() {
           <span className="text-sm font-medium">Lauk & Air</span>
           {items.map((it, idx) => {
             const invalid = rowIsInvalid(it);
+            const priceCheck = validatePriceInput(it.rm);
             return (
             <div
               key={idx}
@@ -361,7 +376,7 @@ export function CreateBillForm() {
                   </span>
                   <button
                     type="button"
-                    aria-label="Tambah qty item ${idx + 1}"
+                    aria-label={`Tambah qty item ${idx + 1}`}
                     onClick={() => updateItem(idx, { qty: Math.min(99, it.qty + 1) })}
                     className="flex size-11 items-center justify-center rounded-r-lg hover:bg-muted"
                   >
@@ -380,8 +395,7 @@ export function CreateBillForm() {
                     placeholder="0.00"
                     className={cn(
                       "h-11 pr-2.5 pl-8 text-right font-mono tabular-nums",
-                      invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
-                      isPriceOverCap(it.rm) && "border-destructive",
+                      priceCheck.error !== null && "border-destructive",
                     )}
                   />
                 </div>
@@ -399,9 +413,9 @@ export function CreateBillForm() {
                   Kongsi
                 </button>
               </div>
-              {isPriceOverCap(it.rm) && (
+              {priceCheck.error !== null && (
                 <p role="alert" className="text-xs text-destructive">
-                  Maksimum RM 9,999.99 sebaris — semak kalau tersalah taip.
+                  {priceErrorMessage(priceCheck.error)}
                 </p>
               )}
             </div>
@@ -431,7 +445,7 @@ export function CreateBillForm() {
                 aria-pressed={serviceChargeBps === bps}
                 onClick={() => setServiceChargeBps(bps)}
                 className={cn(
-                  "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                  "h-11 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
                   serviceChargeBps === bps
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -450,7 +464,7 @@ export function CreateBillForm() {
                 aria-pressed={sstBps === bps}
                 onClick={() => setSstBps(bps)}
                 className={cn(
-                  "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                  "h-11 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
                   sstBps === bps
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -467,7 +481,7 @@ export function CreateBillForm() {
               aria-pressed={roundingMode === "none"}
               onClick={() => setRoundingMode("none")}
               className={cn(
-                "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
+                "h-11 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                 roundingMode === "none"
                   ? "border-primary bg-primary/10 font-semibold text-primary"
                   : "border-border text-muted-foreground hover:bg-muted",
@@ -480,7 +494,7 @@ export function CreateBillForm() {
               aria-pressed={roundingMode === "auto"}
               onClick={() => setRoundingMode("auto")}
               className={cn(
-                "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
+                "h-11 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                 roundingMode === "auto"
                   ? "border-primary bg-primary/10 font-semibold text-primary"
                   : "border-border text-muted-foreground hover:bg-muted",
@@ -494,11 +508,12 @@ export function CreateBillForm() {
               <button
                 type="button"
                 aria-label="Kurangkan rounding 1 sen"
+                disabled={effectiveRoundingSen <= minRoundingSen}
                 onClick={() => {
                   setRoundingMode("manual");
-                  setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
+                  setManualRoundingSen(Math.max(minRoundingSen, effectiveRoundingSen - 1));
                 }}
-                className="h-9 w-9 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+                className="h-11 w-11 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
               >
                 −1
               </button>
@@ -514,7 +529,7 @@ export function CreateBillForm() {
                   setRoundingMode("manual");
                   setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
                 }}
-                className="h-9 w-9 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+                className="h-11 w-11 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
               >
                 +1
               </button>

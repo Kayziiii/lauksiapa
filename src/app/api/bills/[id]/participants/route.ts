@@ -6,6 +6,7 @@ import {
 } from "@/lib/api";
 import { calculateBill } from "@/lib/calc";
 import { getBillStore } from "@/lib/store";
+import { verifyHostToken } from "@/lib/host-token";
 
 export async function POST(request: Request, ctx: RouteContext<"/api/bills/[id]/participants">) {
   const { id } = await ctx.params;
@@ -29,6 +30,10 @@ export async function POST(request: Request, ctx: RouteContext<"/api/bills/[id]/
 export async function DELETE(request: Request, ctx: RouteContext<"/api/bills/[id]/participants">) {
   const { id } = await ctx.params;
   try {
+    if (!verifyHostToken(id, request.headers.get("x-host-token"))) {
+      return Response.json({ error: "Hanya Host asal boleh buang ahli." }, { status: 403 });
+    }
+
     const body = (await request.json().catch(() => null)) as { participantId?: unknown } | null;
     const participantId = typeof body?.participantId === "string" ? body.participantId : "";
     if (!participantId) return badRequest("participantId wajib ada");

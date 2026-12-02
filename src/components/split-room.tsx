@@ -58,14 +58,20 @@ export function SplitRoom(props: SplitRoomProps) {
   const [pickedMeId, setPickedMeId] = useState<string | null>(null);
   // Creator's browser is the trusted Host device; others get a confirmation.
   const isHostDevice = useLocalStorage(`lauksiapa_host_${bill.id}`) === "1";
+  // Server-issued HMAC token — proves this browser created the bill. Only
+  // holders can edit the receipt or remove members.
+  const hostToken = useLocalStorage(`lauksiapa_host_token_${bill.id}`);
+  const hasHostToken = Boolean(hostToken);
   const hostParticipant = participants.find(
     (p) => p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase(),
   );
   // Host device auto-selects the host; no effect (setState-in-render) needed.
-  const meId = pickedMeId ?? storedMeId ?? (isHostDevice ? (hostParticipant?.id ?? null) : null);
+  const meId =
+    pickedMeId ?? storedMeId ?? (hasHostToken || isHostDevice ? (hostParticipant?.id ?? null) : null);
   const [confirmHostPill, setConfirmHostPill] = useState(false);
   const [refundDone, setRefundDone] = useState("");
   const [pickNamePrompt, setPickNamePrompt] = useState(false);
+  const [duplicateNameMatch, setDuplicateNameMatch] = useState<BillParticipant | null>(null);
   const identityCardRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
@@ -219,7 +225,7 @@ export function SplitRoom(props: SplitRoomProps) {
     try {
       const res = await fetch(`/api/bills/${bill.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Host-Token": hostToken ?? "" },
         body: JSON.stringify(body),
       });
       if (res.ok && mutationSeqRef.current === seq) {
@@ -246,7 +252,7 @@ export function SplitRoom(props: SplitRoomProps) {
     try {
       const res = await fetch(`/api/bills/${bill.id}/participants`, {
         method: "DELETE",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Host-Token": hostToken ?? "" },
         body: JSON.stringify({ participantId }),
       });
       if (res.ok && mutationSeqRef.current === seq) {
@@ -270,6 +276,14 @@ export function SplitRoom(props: SplitRoomProps) {
   async function join() {
     const name = nameInput.trim();
     if (!name) return;
+    // Typing an existing name gets a confirmation, not a silent no-op.
+    const existing = participants.find(
+      (p) => p.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      setDuplicateNameMatch(existing);
+      return;
+    }
     setJoining(true);
     try {
       const res = await fetch(`/api/bills/${bill.id}/participants`, {
@@ -390,7 +404,7 @@ export function SplitRoom(props: SplitRoomProps) {
       {/* Sticky top bar */}
       <div className="sticky top-0 z-30 -mx-4 border-b border-dashed bg-background px-4 py-3 shadow-xs">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             <Button
               variant="ghost"
               size="icon"
@@ -400,12 +414,12 @@ export function SplitRoom(props: SplitRoomProps) {
             >
               <ArrowLeft className="size-4" />
             </Button>
-            <h1 className="min-w-0 line-clamp-2 text-base leading-tight font-bold">
+            <h1 className="min-w-0 flex-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-base leading-tight font-bold">
               {bill.restaurantName}
             </h1>
           </div>
           <div className="flex shrink-0 gap-1.5">
-            {isHost && (
+            {isHost && hasHostToken && (
               <Button
                 variant="outline"
                 size="icon"
@@ -489,7 +503,7 @@ export function SplitRoom(props: SplitRoomProps) {
               type="button"
               aria-expanded={unclaimedOpen}
               onClick={() => setUnclaimedOpen((v) => !v)}
-              className="flex w-full items-center justify-between rounded-lg bg-alert/10 px-3 py-2 text-xs font-semibold text-alert"
+              className="flex min-h-11 w-full items-center justify-between rounded-lg bg-alert/10 px-3 py-2 text-xs font-semibold text-alert"
             >
               <span>Belum Ada Tuan: {unclaimedList.length} item</span>
               <span className="flex items-center gap-0.5">
@@ -524,6 +538,51 @@ export function SplitRoom(props: SplitRoomProps) {
               >
                 Pilih nama kau atau taip nama baru dulu sebelum tanda lauk.
               </p>
+            )}
+            {duplicateNameMatch && (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-alert/10 px-3 py-2 text-xs text-alert">
+                <span>
+                  Nama &apos;{duplicateNameMatch.name}&apos; dah ada dalam bil ni. Kalau kau{" "}
+                  {duplicateNameMatch.name}, tekan &apos;Ya, Itu Saya&apos; — atau taip nama lain.
+                </span>
+                <span className="flex gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => {
+                      const match = duplicateNameMatch;
+                      setDuplicateNameMatch(null);
+                      setNameInput("");
+                      setPickNamePrompt(false);
+                      const isHostMatch =
+                        match.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
+                      if (isHostMatch && !isHostDevice && !hasHostToken) {
+                        // Selecting the Host identity on another device still
+                        // needs the host confirmation (and grants no token).
+                        setConfirmHostPill(true);
+                        return;
+                      }
+                      setPickedMeId(match.id);
+                      writeLocalStorage(ME_KEY(bill.id), match.id);
+                    }}
+                  >
+                    Ya, Itu Saya
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => {
+                      setDuplicateNameMatch(null);
+                      nameInputRef.current?.focus();
+                    }}
+                  >
+                    Tukar Nama
+                  </Button>
+                </span>
+              </div>
             )}
             {participants.map((p) => {
               const isHostPill = p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
@@ -597,7 +656,10 @@ export function SplitRoom(props: SplitRoomProps) {
                 ref={nameInputRef}
                 aria-label="Nama kau"
                 value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
+                onChange={(e) => {
+                  setNameInput(e.target.value);
+                  setDuplicateNameMatch(null);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void join();
                 }}
@@ -899,24 +961,25 @@ export function SplitRoom(props: SplitRoomProps) {
                     {formatRM(p.totalSen)}
                   </span>
                   <div className="flex gap-1.5">
-                    {!p.isPaid && p.totalSen > 0 && (
+                    {isHost && !p.isPaid && p.totalSen > 0 && (
                       <Button
                         variant="outline"
                         size="sm"
-                        className="h-9"
+                        className="h-11"
                         onClick={() => whatsAppCollect(participants.find((x) => x.id === p.participantId)!)}
                       >
                         <Share2 className="size-3.5" /> Kutip via WhatsApp
                       </Button>
                     )}
                     {isHost &&
+                      hasHostToken &&
                       !isHostRow &&
                       !p.isPaid &&
                       p.totalSen === 0 && (
                         <Button
                           variant="outline"
                           size="sm"
-                          className="h-9 px-2.5"
+                          className="h-11 px-2.5"
                           aria-label={`Buang ${p.name}`}
                           onClick={() => void removeParticipant(p.participantId)}
                         >
@@ -995,7 +1058,7 @@ export function SplitRoom(props: SplitRoomProps) {
           }}
         />
       )}
-      {isHost && (
+      {isHost && hasHostToken && (
         <EditBillSheet
           bill={bill}
           items={items}

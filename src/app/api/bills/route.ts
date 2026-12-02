@@ -1,5 +1,6 @@
 import { badRequest, serverError } from "@/lib/api";
 import { getBillStore } from "@/lib/store";
+import { createHostToken } from "@/lib/host-token";
 import { MAX_ITEM_SEN } from "@/lib/parse-sen";
 
 interface ItemInput {
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
       items,
       participant: { name: hostName },
     });
-    return Response.json({ billId: bill.id }, { status: 201 });
+    return Response.json({ billId: bill.id, hostToken: createHostToken(bill.id) }, { status: 201 });
   } catch (e) {
     const msg =
       e instanceof Error && (e.message.endsWith("tak sah") || e.message.startsWith("Harga sebaris"))

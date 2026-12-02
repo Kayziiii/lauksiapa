@@ -40,20 +40,35 @@ const bpsToSen = (sen: number, bps: number) => Math.round((sen * bps) / 10000);
 // Distribute totalSen across weights proportionally using the
 // Largest-Remainder (Hamilton) method; zero-weight entries never receive a
 // sen, and shares always sum back to exactly totalSen.
-function distributePropSen(totalSen: number, weights: number[]): number[] {
+// penalizeIndices: indices that already received a +1 from a previous
+// distribution (e.g. SC) go behind tied peers here (SST) so the same
+// participant doesn't absorb both 1-sen drifts. bonusIndices reports who
+// got the +1s this round.
+function distributePropSen(
+  totalSen: number,
+  weights: number[],
+  penalizeIndices?: Set<number>,
+): { shares: number[]; bonusIndices: Set<number> } {
   const weightSum = weights.reduce((a, b) => a + b, 0);
-  if (weightSum <= 0) return weights.map(() => 0);
+  if (weightSum <= 0) return { shares: weights.map(() => 0), bonusIndices: new Set() };
   const floors = weights.map((w) => (w > 0 ? Math.floor((w * totalSen) / weightSum) : 0));
   const leftover = totalSen - floors.reduce((a, b) => a + b, 0);
-  if (leftover <= 0) return floors;
+  const bonusIndices = new Set<number>();
+  if (leftover <= 0) return { shares: floors, bonusIndices };
   const ranked = weights
     .map((w, i) => ({ i, w, rem: w > 0 ? (w * totalSen) % weightSum : -1 }))
     .filter((x) => x.w > 0)
-    .sort((a, b) => b.rem - a.rem || a.i - b.i);
+    .sort(
+      (a, b) =>
+        b.rem - a.rem ||
+        (penalizeIndices?.has(a.i) ? 1 : 0) - (penalizeIndices?.has(b.i) ? 1 : 0) ||
+        a.i - b.i,
+    );
   for (let k = 0; k < Math.min(leftover, ranked.length); k++) {
     floors[ranked[k].i] += 1;
+    bonusIndices.add(ranked[k].i);
   }
-  return floors;
+  return { shares: floors, bonusIndices };
 }
 
 export function calculateBill(
@@ -146,15 +161,21 @@ export function calculateBill(
   const claimedSubtotalTotal = prelim.reduce((a, b) => a + b.subtotalSen, 0);
   const unclaimedWeight = Math.max(0, itemsSubtotalSen - claimedSubtotalTotal);
   const weights = [...prelim.map((x) => x.subtotalSen), unclaimedWeight];
-  const scShares = distributePropSen(serviceChargeTotalSen, weights).slice(0, prelim.length);
-  const sstShares = distributePropSen(sstTotalSen, weights).slice(0, prelim.length);
+  const scDist = distributePropSen(serviceChargeTotalSen, weights);
+  const sstDist = distributePropSen(sstTotalSen, weights, scDist.bonusIndices);
+  const scShares = scDist.shares.slice(0, prelim.length);
+  const sstShares = sstDist.shares.slice(0, prelim.length);
 
   // BNM 5-sen cash rounding: same weights, sign carried separately so
-  // negative rounding and zero-weight participants behave cleanly.
-  const roundingSen = bill.roundingSen ?? 0;
+  // negative rounding and zero-weight participants behave cleanly. Clamped
+  // so the grand total can never go below zero.
+  const roundingSen = Math.max(
+    -(itemsSubtotalSen + serviceChargeTotalSen + sstTotalSen),
+    bill.roundingSen ?? 0,
+  ) || 0; // kills -0 when the clamp floor is -0
   const roundingShares = roundingSen !== 0
     ? distributePropSen(Math.abs(roundingSen), weights)
-        .slice(0, prelim.length)
+        .shares.slice(0, prelim.length)
         .map((s) => s * Math.sign(roundingSen) || 0) // `|| 0` kills -0 for empty shares
     : prelim.map(() => 0);
 

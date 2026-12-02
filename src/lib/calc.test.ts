@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calculateBill, computeBnmRoundingSen, formatRM } from "./calc";
+import { createSampleBill } from "./sample-bill";
+import { createHostToken, verifyHostToken } from "./host-token";
+import { parsePositiveSen, validatePriceInput } from "./parse-sen";
 import type { Bill, BillClaim, BillItem, BillParticipant } from "./types";
 
 function makeBill(overrides: Partial<Bill> = {}): Bill {
@@ -402,6 +405,58 @@ test("negative rounding skips zero-weight Host, lands on claimer", () => {
     calc.participants.reduce((a, b) => a + b.totalSen, 0),
     calc.grandTotalSen,
   );
+});
+
+test("validatePriceInput strict format checks", () => {
+  assert.deepEqual(validatePriceInput("12,50"), { sen: 0, error: "invalid_format" });
+  assert.deepEqual(validatePriceInput("1e5"), { sen: 0, error: "invalid_format" });
+  assert.deepEqual(validatePriceInput("0.005"), { sen: 0, error: "invalid_format" });
+  assert.deepEqual(validatePriceInput("12.345"), { sen: 0, error: "invalid_format" });
+  assert.deepEqual(validatePriceInput("abc"), { sen: 0, error: "invalid_format" });
+  assert.deepEqual(validatePriceInput("99999999"), { sen: 0, error: "over_cap" });
+  assert.deepEqual(validatePriceInput("-5.00"), { sen: 0, error: "not_positive" });
+  assert.deepEqual(validatePriceInput("12.50"), { sen: 1250, error: null });
+  assert.deepEqual(validatePriceInput("0.05"), { sen: 5, error: null });
+  assert.deepEqual(validatePriceInput(""), { sen: 0, error: null });
+  assert.equal(parsePositiveSen("12.50"), 1250);
+  assert.equal(parsePositiveSen("12,50"), 0);
+});
+
+test("demo bill double-tie SC+SST rounding: Amin RM 20.01, Hakim RM 15.37", () => {
+  const { bill, items, participants, claims } = createSampleBill();
+  const calc = calculateBill(bill, items, participants, claims);
+  const amin = calc.participants.find((p) => p.name === "Amin")!;
+  const hakim = calc.participants.find((p) => p.name === "Hakim")!;
+  assert.equal(amin.subtotalSen, 1725);
+  assert.equal(amin.serviceChargeSen, 173);
+  assert.equal(amin.sstSen, 103);
+  assert.equal(amin.totalSen, 2001); // RM 20.01
+  assert.equal(hakim.subtotalSen, 1325);
+  assert.equal(hakim.serviceChargeSen, 132);
+  assert.equal(hakim.sstSen, 80);
+  assert.equal(hakim.totalSen, 1537); // RM 15.37
+});
+
+test("negative rounding on an RM 0.00 bill clamps grandTotalSen at 0", () => {
+  const bill = makeBill({ roundingSen: -5, serviceChargeBps: 0, sstBps: 0 });
+  const items: BillItem[] = [];
+  const participants = [makeParticipant({ id: "p1", name: "Amin" })];
+  const calc = calculateBill(bill, items, participants, []);
+  assert.equal(calc.grandTotalSen, 0);
+  assert.equal(calc.roundingSen, 0); // clamped from -5
+  assert.equal(calc.participants[0].totalSen, 0);
+});
+
+test("createHostToken & verifyHostToken", () => {
+  const billId = "abc123";
+  const token = createHostToken(billId);
+  assert.ok(typeof token === "string" && token.length > 0);
+  assert.equal(verifyHostToken(billId, token), true);
+  assert.equal(verifyHostToken(billId, "wrong-token"), false);
+  assert.equal(verifyHostToken(billId, null), false);
+  assert.equal(verifyHostToken(billId, undefined), false);
+  assert.equal(verifyHostToken(billId, ""), false);
+  assert.equal(verifyHostToken("other-bill", token), false);
 });
 
 test("no claims at all: everything unclaimed", () => {

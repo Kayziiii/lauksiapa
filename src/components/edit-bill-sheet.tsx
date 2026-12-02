@@ -8,7 +8,12 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { cn } from "cn";
 import { computeBnmRoundingSen, formatRM } from "@/lib/calc";
 import { compressQrImage } from "@/lib/compress-image";
-import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
+import {
+  isPriceOverCap,
+  parsePositiveSen,
+  priceErrorMessage,
+  validatePriceInput,
+} from "@/lib/parse-sen";
 import { writeLocalStorage } from "@/lib/use-local-storage";
 import type { Bill, BillClaim, BillItem, BillParticipant } from "@/lib/types";
 
@@ -102,8 +107,11 @@ function EditBillSheetInner({
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
 
   // "auto" matches the current receipt's natural BNM delta; a stored value
-  // that matches it re-selects auto, anything non-zero is manual.
-  const autoRoundingSen = computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen);
+  // that matches it re-selects auto, anything non-zero is manual. Manual
+  // negative rounding is clamped so the total never dips below zero.
+  const preRoundingSen = itemsSubtotalSen + scSen + sstSen;
+  const minRoundingSen = Math.max(-5, -preRoundingSen);
+  const autoRoundingSen = computeBnmRoundingSen(preRoundingSen);
   const [roundingMode, setRoundingMode] = useState<"none" | "auto" | "manual">(() => {
     const stored = bill.roundingSen ?? 0;
     if (stored === 0) return "none";
@@ -117,7 +125,7 @@ function EditBillSheetInner({
     roundingMode === "auto"
       ? autoRoundingSen
       : roundingMode === "manual"
-        ? manualRoundingSen
+        ? Math.max(minRoundingSen, Math.min(5, manualRoundingSen))
         : 0;
 
   async function onQrFile(file: File) {
@@ -134,6 +142,7 @@ function EditBillSheetInner({
   }
 
   function rowIsInvalid(it: EditDraftItem): boolean {
+    if (validatePriceInput(it.rm).error !== null) return it.rm.trim() !== "";
     const filled = it.name.trim() !== "" || it.rm.trim() !== "";
     return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
   }
@@ -158,12 +167,15 @@ function EditBillSheetInner({
         sortOrder: i,
       }))
       .filter((it) => it.name !== "" && it.totalPriceSen > 0);
-    if (draftItems.some(rowIsInvalid) || payloadItems.length === 0) {
-      setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
+    const firstPriceError = draftItems
+      .map((it) => validatePriceInput(it.rm).error)
+      .find((e) => e !== null);
+    if (firstPriceError) {
+      setError(priceErrorMessage(firstPriceError) ?? "Harga tak sah.");
       return;
     }
-    if (draftItems.some((it) => isPriceOverCap(it.rm))) {
-      setError("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+    if (draftItems.some(rowIsInvalid) || payloadItems.length === 0) {
+      setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
       return;
     }
     setError("");
@@ -240,7 +252,7 @@ function EditBillSheetInner({
                   aria-pressed={serviceChargeBps === bps}
                   onClick={() => setServiceChargeBps(bps)}
                   className={cn(
-                    "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                    "h-11 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
                     serviceChargeBps === bps
                       ? "border-primary bg-primary/10 font-semibold text-primary"
                       : "border-border text-muted-foreground hover:bg-muted",
@@ -259,7 +271,7 @@ function EditBillSheetInner({
                   aria-pressed={sstBps === bps}
                   onClick={() => setSstBps(bps)}
                   className={cn(
-                    "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                    "h-11 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
                     sstBps === bps
                       ? "border-primary bg-primary/10 font-semibold text-primary"
                       : "border-border text-muted-foreground hover:bg-muted",
@@ -276,7 +288,7 @@ function EditBillSheetInner({
                 aria-pressed={roundingMode === "none"}
                 onClick={() => setRoundingMode("none")}
                 className={cn(
-                  "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
+                  "h-11 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                   roundingMode === "none"
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -289,7 +301,7 @@ function EditBillSheetInner({
                 aria-pressed={roundingMode === "auto"}
                 onClick={() => setRoundingMode("auto")}
                 className={cn(
-                  "h-9 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
+                  "h-11 flex-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors",
                   roundingMode === "auto"
                     ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:bg-muted",
@@ -300,17 +312,18 @@ function EditBillSheetInner({
             </div>
             <div className="flex items-center gap-2 pl-[6.5rem]">
               <div className="inline-flex items-center rounded-lg border">
-                <button
-                  type="button"
-                  aria-label="Kurangkan rounding 1 sen"
-                  onClick={() => {
-                    setRoundingMode("manual");
-                    setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
-                  }}
-                  className="h-9 w-9 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
-                >
-                  −1
-                </button>
+              <button
+                type="button"
+                aria-label="Kurangkan rounding 1 sen"
+                disabled={effectiveRoundingSen <= minRoundingSen}
+                onClick={() => {
+                  setRoundingMode("manual");
+                  setManualRoundingSen(Math.max(minRoundingSen, effectiveRoundingSen - 1));
+                }}
+                className="h-11 w-11 rounded-l-lg text-sm font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40"
+              >
+                −1
+              </button>
                 <span className="min-w-[4.75rem] px-2 text-center font-mono text-xs font-medium tabular-nums">
                   {effectiveRoundingSen === 0
                     ? "RM 0.00"
@@ -323,7 +336,7 @@ function EditBillSheetInner({
                     setRoundingMode("manual");
                     setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
                   }}
-                  className="h-9 w-9 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
+                  className="h-11 w-11 rounded-r-lg text-sm font-semibold text-muted-foreground hover:bg-muted"
                 >
                   +1
                 </button>
@@ -394,6 +407,7 @@ function EditBillSheetInner({
             <span className="text-sm font-medium">Lauk & Air</span>
             {draftItems.map((it, idx) => {
               const invalid = rowIsInvalid(it);
+              const priceCheck = validatePriceInput(it.rm);
               return (
               <div
                 key={idx}
@@ -486,8 +500,7 @@ function EditBillSheetInner({
                       onChange={(e) => updateDraft(idx, { rm: e.target.value })}
                       className={cn(
                         "h-11 pr-2.5 pl-8 text-right font-mono tabular-nums",
-                        invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
-                        isPriceOverCap(it.rm) && "border-destructive",
+                        priceCheck.error !== null && "border-destructive",
                       )}
                     />
                   </div>
@@ -505,9 +518,9 @@ function EditBillSheetInner({
                     Kongsi
                   </button>
                 </div>
-                {isPriceOverCap(it.rm) && (
+                {priceCheck.error !== null && (
                   <p role="alert" className="text-xs text-destructive">
-                    Maksimum RM 9,999.99 sebaris — semak kalau tersalah taip.
+                    {priceErrorMessage(priceCheck.error)}
                   </p>
                 )}
               </div>

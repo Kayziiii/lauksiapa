@@ -22,9 +22,12 @@ export function DemoBillButton() {
     setFetching(true);
     try {
       const res = await fetch("/api/bills/sample", { method: "POST" });
-      const data = (await res.json()) as { billId?: string };
+      const data = (await res.json()) as { billId?: string; hostToken?: string };
       if (res.ok && data.billId) {
         writeLocalStorage(`lauksiapa_host_${data.billId}`, "1");
+        if (data.hostToken) {
+          writeLocalStorage(`lauksiapa_host_token_${data.billId}`, data.hostToken);
+        }
         setFetching(false);
         startTransition(() => {
           router.push(`/b/${data.billId}`);
