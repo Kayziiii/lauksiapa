@@ -183,8 +183,8 @@ export class LocalJsonBillStore implements BillStore {
       billId,
       sortOrder: item.sortOrder ?? i,
     }));
-    // Remove claims that point at items that no longer exist.
-    const itemIds = new Set(items.map((i) => i.id || ""));
+    // Remove claims that point at items that no longer exist (post-ID-assignment).
+    const itemIds = new Set(db.items[billId].map((i) => i.id));
     db.claims[billId] = (db.claims[billId] ?? []).filter((c) => itemIds.has(c.itemId));
     await this.write(db);
   }
@@ -520,9 +520,6 @@ export class SupabaseBillStore implements BillStore {
 
   async updateItems(billId: string, items: BillItem[]): Promise<void> {
     const client = this.client;
-    // Replace-all is simplest and matches how the edit sheet submits the full list.
-    const { error: delErr } = await client.from("bill_items").delete().eq("bill_id", billId);
-    if (delErr) throw new Error(`Supabase delete items: ${delErr.message}`);
     const rows = items.map((it, i) =>
       SupabaseBillStore.itemToRow({
         ...it,
@@ -531,9 +528,23 @@ export class SupabaseBillStore implements BillStore {
         sortOrder: it.sortOrder ?? i,
       }),
     );
+    // Upsert by id: deleting by bill_id would cascade-wipe every claim.
     if (rows.length > 0) {
-      const { error } = await client.from("bill_items").insert(rows);
-      if (error) throw new Error(`Supabase insert items: ${error.message}`);
+      const { error } = await client.from("bill_items").upsert(rows, { onConflict: "id" });
+      if (error) throw new Error(`Supabase upsert items: ${error.message}`);
+    }
+    const keepIds = new Set(rows.map((r) => r.id));
+    const { data: existing, error: selErr } = await client
+      .from("bill_items")
+      .select("id")
+      .eq("bill_id", billId);
+    if (selErr) throw new Error(`Supabase list items: ${selErr.message}`);
+    const removedIds = (existing as { id: string }[])
+      .map((r) => r.id)
+      .filter((id) => !keepIds.has(id));
+    if (removedIds.length > 0) {
+      const { error: delErr } = await client.from("bill_items").delete().in("id", removedIds);
+      if (delErr) throw new Error(`Supabase delete items: ${delErr.message}`);
     }
   }
 }

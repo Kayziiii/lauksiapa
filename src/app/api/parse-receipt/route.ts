@@ -80,10 +80,12 @@ Rules:
         model,
         temperature: 0.1,
         messages: [
-          { role: "user", content: prompt },
           {
             role: "user",
-            content: [{ type: "image_url", image_url: { url: imageDataUrl } }],
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: imageDataUrl } },
+            ],
           },
         ],
       }),
@@ -119,10 +121,23 @@ Rules:
     try {
       parsed = JSON.parse(stripJsonFences(rawText));
     } catch {
-      return Response.json(
-        { error: "Resit tak dapat dibaca — isi manual dulu ya." },
-        { status: 502 },
-      );
+      // Model wrapped the JSON in prose — grab the outermost {...} block.
+      const start = rawText.indexOf("{");
+      const end = rawText.lastIndexOf("}");
+      if (start === -1 || end <= start) {
+        return Response.json(
+          { error: "Resit tak dapat dibaca — isi manual dulu ya." },
+          { status: 502 },
+        );
+      }
+      try {
+        parsed = JSON.parse(rawText.slice(start, end + 1));
+      } catch {
+        return Response.json(
+          { error: "Resit tak dapat dibaca — isi manual dulu ya." },
+          { status: 502 },
+        );
+      }
     }
 
     return Response.json(sanitizeParsed(parsed));
