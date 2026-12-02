@@ -17,6 +17,7 @@ export interface NewBillInput {
 
 export interface BillStore {
   createBill(input: NewBillInput): Promise<Bill>;
+  seedBill(snapshot: BillSnapshot): Promise<Bill>;
   getBill(billId: string): Promise<BillSnapshot | null>;
   updateBill(billId: string, patch: Partial<Bill>): Promise<Bill | null>;
   upsertParticipant(billId: string, name: string): Promise<BillParticipant | null>;
@@ -80,6 +81,18 @@ export class LocalJsonBillStore implements BillStore {
         createdAt: new Date().toISOString(),
       });
     }
+    await this.write(db);
+    return bill;
+  }
+
+  async seedBill(snapshot: BillSnapshot): Promise<Bill> {
+    const db = await this.read();
+    const billId = this.id();
+    const bill: Bill = { ...snapshot.bill, id: billId };
+    db.bills[billId] = bill;
+    db.items[billId] = snapshot.items.map((item) => ({ ...item, billId }));
+    db.participants[billId] = snapshot.participants.map((p) => ({ ...p, billId }));
+    db.claims[billId] = snapshot.claims.map((c) => ({ ...c, billId }));
     await this.write(db);
     return bill;
   }

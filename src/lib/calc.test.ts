@@ -240,6 +240,67 @@ test("claims with qtyClaimed 0 or 1 are ignored", () => {
   assert.equal(calc.participants[0].subtotalSen, 1200);
   assert.equal(calc.items[0].claimedQty, 1);
 });
+test("claimedGrandTotalSen equals grandTotalSen when all items claimed (10% SC + 6% SST)", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
+  const items = [
+    makeItem({ id: "i1", name: "Nasi Kandar Ayam Goreng", qty: 2, totalPriceSen: 2400, sortOrder: 0 }),
+    makeItem({ id: "i2", name: "Teh Tarik", qty: 3, totalPriceSen: 900, sortOrder: 1 }),
+    makeItem({ id: "i3", name: "Telur Dadar", totalPriceSen: 450, isShared: true, sortOrder: 2 }),
+  ];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }),
+    makeParticipant({ id: "p2", name: "Hakim" }),
+  ];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 2 }),
+    makeClaim({ id: "c2", itemId: "i2", participantId: "p2", qtyClaimed: 3 }),
+    makeClaim({ id: "c3", itemId: "i3", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c4", itemId: "i3", participantId: "p2", qtyClaimed: 1 }),
+  ];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  // Participants only pay proportional SC+SST on their claimed shares, so with
+  // everything claimed the sum of totals must equal the bill grand total.
+  assert.equal(calc.claimedGrandTotalSen, calc.grandTotalSen);
+  assert.equal(calc.unclaimedTotalSen, 0);
+  // Participant totals sum to the same figure.
+  const sum = calc.participants.reduce((a, b) => a + b.totalSen, 0);
+  assert.equal(sum, calc.grandTotalSen);
+});
+
+test("claimedQty caps at item.qty on over-claimed multi-qty items", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Teh Tarik", qty: 3, totalPriceSen: 900 })];
+  const participants = [
+    makeParticipant({ id: "p1" }),
+    makeParticipant({ id: "p2" }),
+  ];
+  // Amin claims 3, Hakim claims 5 -> raw total 8, but only 3 exist.
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 3 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p2", qtyClaimed: 5 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.items[0].claimedQty, 3);
+  assert.equal(calc.items[0].remainingQty, 0);
+  // Over-claim beyond stock never allocates more than the item's sen total.
+  assert.equal(calc.claimedTotalSen, 900);
+  assert.equal(calc.unclaimedTotalSen, 0);
+});
+
+test("shared item with 2+ claimers shows full claimedQty and zero remaining", () => {
+  const bill = makeBill();
+  const items = [makeItem({ id: "i1", name: "Kangkung", qty: 1, totalPriceSen: 800, isShared: true })];
+  const participants = [makeParticipant({ id: "p1" }), makeParticipant({ id: "p2" })];
+  const claims = [
+    makeClaim({ id: "c1", itemId: "i1", participantId: "p1", qtyClaimed: 1 }),
+    makeClaim({ id: "c2", itemId: "i1", participantId: "p2", qtyClaimed: 1 }),
+  ];
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.items[0].claimedQty, 1);
+  assert.equal(calc.items[0].remainingQty, 0);
+});
+
 test("no claims at all: everything unclaimed", () => {
   const bill = makeBill({ serviceChargeBps: 1000, sstBps: 600 });
   const items = [makeItem({ id: "i1", qty: 3, totalPriceSen: 900 })];

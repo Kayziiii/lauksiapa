@@ -24,6 +24,16 @@ function splitEvenly(totalSen: number, n: number): number[] {
 
 const bpsToSen = (sen: number, bps: number) => Math.round((sen * bps) / 10000);
 
+// Distribute totalSen across weights proportionally; leftover sen go to the
+// earliest weight so the shares always sum back to exactly totalSen.
+function distributePropSen(totalSen: number, weights: number[]): number[] {
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+  if (weightSum <= 0) return weights.map(() => 0);
+  const floors = weights.map((w) => Math.floor((w * totalSen) / weightSum));
+  let leftover = totalSen - floors.reduce((a, b) => a + b, 0);
+  return floors.map((f) => (leftover-- > 0 ? f + 1 : f));
+}
+
 export function calculateBill(
   bill: Bill,
   items: BillItem[],
@@ -49,19 +59,20 @@ export function calculateBill(
     itemsSubtotalSen += item.totalPriceSen;
     const claimsForItem = (claimsByItem.get(item.id) ?? []).filter((c) => c.qtyClaimed > 0);
     const alloc = new Map<string, number>();
+    let claimedUnits = 0;
 
     if (claimsForItem.length > 0 && (item.isShared || item.qty === 1)) {
       // Kongsi (or 2+ people wanting the same single item): equal split.
       const claimers = [...new Map(claimsForItem.map((c) => [c.participantId, c])).values()];
       const shares = splitEvenly(item.totalPriceSen, claimers.length);
       claimers.forEach((c, i) => alloc.set(c.participantId, shares[i]));
+      claimedUnits = item.qty;
     } else {
       // Personal multi-qty: each claimed unit costs floor(total/qty) sen,
       // with leftover sen attached to the earliest units.
       const unitSen = Math.floor(item.totalPriceSen / item.qty);
       const extraSen = item.totalPriceSen - unitSen * item.qty;
       let unitCursor = 0;
-      let claimedUnits = 0;
       for (const c of claimsForItem) {
         const take = Math.min(c.qtyClaimed, item.qty - claimedUnits);
         if (take <= 0) continue;
@@ -79,10 +90,10 @@ export function calculateBill(
     const allocatedSen = [...alloc.values()].reduce((a, b) => a + b, 0);
     const claimedQty =
       item.isShared || item.qty === 1
-        ? Math.min(alloc.size, item.qty)
-        : [...alloc.keys()].length > 0
-          ? claimsForItem.reduce((sum, c) => sum + Math.min(c.qtyClaimed, item.qty), 0)
-          : 0;
+        ? alloc.size > 0
+          ? item.qty
+          : 0
+        : Math.min(claimedUnits, item.qty);
     itemStatus.push({
       itemId: item.id,
       claimedQty,
@@ -91,7 +102,13 @@ export function calculateBill(
     });
   }
 
-  const participantBreakdowns: ParticipantBreakdown[] = participants.map((p) => {
+  const serviceChargeTotalSen = bpsToSen(itemsSubtotalSen, bill.serviceChargeBps);
+  const sstTotalSen = bpsToSen(itemsSubtotalSen, bill.sstBps);
+
+  // SC/SST are distributed proportionally over claimed subtotals so that when
+  // every sen is claimed, participant charges sum to exactly the bill totals
+  // (per-participant rounding would drift a few sen).
+  const prelim = participants.map((p) => {
     const perItem: Record<string, number> = {};
     let subtotalSen = 0;
     for (const item of sortedItems) {
@@ -101,26 +118,32 @@ export function calculateBill(
         subtotalSen += sen;
       }
     }
-    const serviceChargeSen = bpsToSen(subtotalSen, bill.serviceChargeBps);
-    const sstSen = bpsToSen(subtotalSen, bill.sstBps);
+    return { p, perItem, subtotalSen };
+  });
+  const scShares = distributePropSen(serviceChargeTotalSen, prelim.map((x) => x.subtotalSen));
+  const sstShares = distributePropSen(sstTotalSen, prelim.map((x) => x.subtotalSen));
+
+  const participantBreakdowns: ParticipantBreakdown[] = prelim.map((x, i) => {
+    const serviceChargeSen = scShares[i];
+    const sstSen = sstShares[i];
     return {
-      participantId: p.id,
-      name: p.name,
-      isPaid: p.isPaid,
-      itemSen: perItem,
-      subtotalSen,
+      participantId: x.p.id,
+      name: x.p.name,
+      isPaid: x.p.isPaid,
+      itemSen: x.perItem,
+      subtotalSen: x.subtotalSen,
       serviceChargeSen,
       sstSen,
-      totalSen: subtotalSen + serviceChargeSen + sstSen,
+      totalSen: x.subtotalSen + serviceChargeSen + sstSen,
     };
   });
 
-  const serviceChargeTotalSen = bpsToSen(itemsSubtotalSen, bill.serviceChargeBps);
-  const sstTotalSen = bpsToSen(itemsSubtotalSen, bill.sstBps);
   const claimedTotalSen = participantBreakdowns.reduce((a, b) => a + b.subtotalSen, 0);
+  const claimedGrandTotalSen = participantBreakdowns.reduce((a, b) => a + b.totalSen, 0);
 
   return {
     claimedTotalSen,
+    claimedGrandTotalSen,
     grandTotalSen: itemsSubtotalSen + serviceChargeTotalSen + sstTotalSen,
     unclaimedTotalSen: itemStatus.reduce((a, b) => a + b.unclaimedSen, 0),
     serviceChargeTotalSen,

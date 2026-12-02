@@ -1,0 +1,243 @@
+"use client";
+
+import { useState } from "react";
+import { Check, Plus, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "cn";
+import type { Bill, BillItem } from "@/lib/types";
+
+interface EditDraftItem extends Partial<BillItem> {
+  name: string;
+  qty: number;
+  rm: string;
+  isShared: boolean;
+}
+
+interface EditBillSheetProps {
+  bill: Bill;
+  items: BillItem[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSave: (patch: {
+    restaurantName?: string;
+    serviceChargeBps?: number;
+    sstBps?: number;
+    items: BillItem[];
+  }) => void;
+}
+
+function toDraft(items: BillItem[]): EditDraftItem[] {
+  return items.map((it) => ({
+    id: it.id,
+    name: it.name,
+    qty: it.qty,
+    rm: (it.totalPriceSen / 100).toFixed(2),
+    isShared: it.isShared,
+    sortOrder: it.sortOrder,
+  }));
+}
+
+export function EditBillSheet({ bill, items, open, onOpenChange, onSave }: EditBillSheetProps) {
+  // key on open so a fresh draft state is created each time the sheet opens
+  return open ? (
+    <EditBillSheetInner
+      key={`${bill.id}-${items.length}-${items[0]?.id ?? ""}`}
+      bill={bill}
+      items={items}
+      onOpenChange={onOpenChange}
+      onSave={onSave}
+    />
+  ) : null;
+}
+
+function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBillSheetProps, "open">) {
+  // Rendered only when open=true; closing unmounts this tree entirely.
+  const open = true;
+  const [restaurantName, setRestaurantName] = useState(bill.restaurantName);
+  const [serviceChargeBps, setServiceChargeBps] = useState(bill.serviceChargeBps);
+  const [sstBps, setSstBps] = useState(bill.sstBps);
+  const [draftItems, setDraftItems] = useState<EditDraftItem[]>(toDraft(items));
+  const [saving, setSaving] = useState(false);
+
+  function updateDraft(idx: number, patch: Partial<EditDraftItem>) {
+    setDraftItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
+  }
+
+  function save() {
+    const payloadItems = draftItems
+      .filter((it) => it.name.trim() && (parseFloat(it.rm) || 0) > 0)
+      .map((it, i) => ({
+        id: it.id ?? "",
+        billId: bill.id,
+        name: it.name.trim(),
+        qty: it.qty,
+        totalPriceSen: Math.round(parseFloat(it.rm) * 100),
+        isShared: it.isShared,
+        sortOrder: i,
+      }));
+    if (payloadItems.length === 0) return;
+    setSaving(true);
+    onSave({
+      restaurantName: restaurantName.trim() || bill.restaurantName,
+      serviceChargeBps,
+      sstBps,
+      items: payloadItems,
+    });
+    setSaving(false);
+    onOpenChange(false);
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="bottom" className="mx-auto max-h-[90dvh] max-w-md overflow-y-auto">
+        <SheetHeader>
+          <SheetTitle>Edit Resit</SheetTitle>
+          <SheetDescription>Fix typo, harga atau qty lauk yang tertinggal.</SheetDescription>
+        </SheetHeader>
+
+        <div className="flex flex-col gap-4 px-4 pb-4">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="edit-restaurant" className="text-sm font-medium">
+              Nama Kedai
+            </label>
+            <Input
+              id="edit-restaurant"
+              value={restaurantName}
+              onChange={(e) => setRestaurantName(e.target.value)}
+              className="h-11"
+            />
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium">Caj Kedai</span>
+            <div className="flex items-center gap-2">
+              <span className="w-24 shrink-0 text-xs text-muted-foreground">Service Charge</span>
+              {[0, 1000].map((bps) => (
+                <button
+                  key={bps}
+                  type="button"
+                  aria-pressed={serviceChargeBps === bps}
+                  onClick={() => setServiceChargeBps(bps)}
+                  className={cn(
+                    "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                    serviceChargeBps === bps
+                      ? "border-primary bg-primary/10 font-semibold text-primary"
+                      : "border-border text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  {bps / 100}%
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-24 shrink-0 text-xs text-muted-foreground">SST</span>
+              {[0, 600, 800].map((bps) => (
+                <button
+                  key={bps}
+                  type="button"
+                  aria-pressed={sstBps === bps}
+                  onClick={() => setSstBps(bps)}
+                  className={cn(
+                    "h-9 flex-1 rounded-lg border font-mono text-sm tabular-nums transition-colors",
+                    sstBps === bps
+                      ? "border-primary bg-primary/10 font-semibold text-primary"
+                      : "border-border text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  {bps / 100}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium">Lauk & Air</span>
+            {draftItems.map((it, idx) => (
+              <div key={idx} className="flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5">
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label={`Nama item ${idx + 1}`}
+                    value={it.name}
+                    onChange={(e) => updateDraft(idx, { name: e.target.value })}
+                    className="h-11 flex-1"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Buang item ${idx + 1}`}
+                    onClick={() => setDraftItems((prev) => prev.filter((_, i) => i !== idx))}
+                    disabled={draftItems.length === 1}
+                    className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-40"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center rounded-lg border">
+                    <button
+                      type="button"
+                      aria-label={`Kurangkan qty item ${idx + 1}`}
+                      onClick={() => updateDraft(idx, { qty: Math.max(1, it.qty - 1) })}
+                      className="h-11 w-11 hover:bg-muted"
+                    >
+                      −
+                    </button>
+                    <span className="w-8 text-center font-mono text-sm tabular-nums">{it.qty}</span>
+                    <button
+                      type="button"
+                      aria-label={`Tambah qty item ${idx + 1}`}
+                      onClick={() => updateDraft(idx, { qty: Math.min(99, it.qty + 1) })}
+                      className="h-11 w-11 hover:bg-muted"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="relative flex-1">
+                    <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                      RM
+                    </span>
+                    <Input
+                      inputMode="decimal"
+                      aria-label={`Harga jumlah item ${idx + 1}`}
+                      value={it.rm}
+                      onChange={(e) => updateDraft(idx, { rm: e.target.value })}
+                      className="h-11 pl-11 text-right font-mono tabular-nums"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={it.isShared}
+                    onClick={() => updateDraft(idx, { isShared: !it.isShared })}
+                    className={cn(
+                      "h-11 shrink-0 rounded-lg border px-3 text-xs font-semibold transition-colors",
+                      it.isShared
+                        ? "border-alert/40 bg-alert/10 text-alert"
+                        : "border-border text-muted-foreground hover:bg-muted",
+                    )}
+                  >
+                    Kongsi
+                  </button>
+                </div>
+              </div>
+            ))}
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11"
+              onClick={() =>
+                setDraftItems((prev) => [...prev, { name: "", qty: 1, rm: "", isShared: false }])
+              }
+            >
+              <Plus /> Tambah Lauk / Air
+            </Button>
+          </div>
+
+          <Button className="h-12 text-base font-semibold" disabled={saving} onClick={save}>
+            <Check /> Simpan Edit
+          </Button>
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

@@ -58,6 +58,7 @@ export interface ItemStatus {
 
 export interface BillCalculation {
   claimedTotalSen: number;
+  claimedGrandTotalSen: number; // claimed items + their proportional SC + SST
   grandTotalSen: number; // items + service charge + SST
   unclaimedTotalSen: number;
   serviceChargeTotalSen: number;
