@@ -2,14 +2,24 @@ import { calculateBill } from "./calc";
 import { getBillStore, type BillStore, type BillSnapshot } from "./store";
 import type { BillCalculation } from "./types";
 
+export interface OverpaidAlert {
+  participantId: string;
+  name: string;
+  prevTotalSen: number;
+  newTotalSen: number;
+  refundSen: number;
+}
+
 export interface BillResponse extends BillSnapshot {
   calc: BillCalculation;
   resetPaidParticipantIds?: string[];
+  overpaidParticipants?: OverpaidAlert[];
 }
 
 export async function loadBillResponse(
   billId: string,
   resetPaidParticipantIds: string[] = [],
+  overpaidParticipants: OverpaidAlert[] = [],
 ): Promise<BillResponse | null> {
   const store = getBillStore();
   const snapshot = await store.getBill(billId);
@@ -18,34 +28,61 @@ export async function loadBillResponse(
     ...snapshot,
     calc: calculateBill(snapshot.bill, snapshot.items, snapshot.participants, snapshot.claims),
     resetPaidParticipantIds,
+    overpaidParticipants,
   };
 }
 
-// A paid participant whose total just increased must re-check their balance —
-// their "Dah Bayar" mark is stale. Host is skipped: they paid the cashier.
-export async function resetPaidIfTotalIncreased(
+// After a bill edit or claim change, paid participants whose total moved need
+// their status fixed: increases reopen the bill, zero clears the paid mark,
+// decreases (still > 0) mean the host owes them a refund.
+export async function reconcilePaidAfterChange(
   store: BillStore,
   billId: string,
   before: BillSnapshot,
   after: BillSnapshot,
-): Promise<string[]> {
+): Promise<{ resetPaidParticipantIds: string[]; overpaidParticipants: OverpaidAlert[] }> {
   const hostName = after.bill.hostName.trim().toLowerCase();
   const beforeCalc = calculateBill(before.bill, before.items, before.participants, before.claims);
   const afterCalc = calculateBill(after.bill, after.items, after.participants, after.claims);
 
-  const resetIds: string[] = [];
-  for (let i = 0; i < after.participants.length; i++) {
-    const p = after.participants[i];
+  const resetPaidParticipantIds: string[] = [];
+  const overpaidParticipants: OverpaidAlert[] = [];
+
+  for (const p of after.participants) {
     if (!p.isPaid || p.name.trim().toLowerCase() === hostName) continue;
     const beforeTotal =
       beforeCalc.participants.find((x) => x.participantId === p.id)?.totalSen ?? 0;
-    const afterTotal = afterCalc.participants.find((x) => x.participantId === p.id)?.totalSen ?? 0;
-    if (afterTotal > beforeTotal) {
+    const afterTotal =
+      afterCalc.participants.find((x) => x.participantId === p.id)?.totalSen ?? 0;
+
+    if (afterTotal === 0) {
+      // Never leave someone stuck "Dah Bayar" on RM 0.00.
       await store.setPaid(billId, p.id, false);
-      resetIds.push(p.id);
+      resetPaidParticipantIds.push(p.id);
+      if (beforeTotal > 0) {
+        overpaidParticipants.push({
+          participantId: p.id,
+          name: p.name,
+          prevTotalSen: beforeTotal,
+          newTotalSen: 0,
+          refundSen: beforeTotal,
+        });
+      }
+    } else if (afterTotal > beforeTotal) {
+      await store.setPaid(billId, p.id, false);
+      resetPaidParticipantIds.push(p.id);
+    } else if (afterTotal < beforeTotal) {
+      overpaidParticipants.push({
+        participantId: p.id,
+        name: p.name,
+        prevTotalSen: beforeTotal,
+        newTotalSen: afterTotal,
+        refundSen: beforeTotal - afterTotal,
+      });
     }
   }
-  return resetIds;
+
+  return { resetPaidParticipantIds, overpaidParticipants };
 }
 
 export function badRequest(message: string) {

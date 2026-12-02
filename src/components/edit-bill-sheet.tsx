@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "cn";
-import { parsePositiveSen } from "@/lib/parse-sen";
-import type { Bill, BillItem } from "@/lib/types";
+import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
+import type { Bill, BillClaim, BillItem, BillParticipant } from "@/lib/types";
 
 interface EditDraftItem extends Partial<BillItem> {
   name: string;
@@ -19,6 +19,8 @@ interface EditDraftItem extends Partial<BillItem> {
 interface EditBillSheetProps {
   bill: Bill;
   items: BillItem[];
+  claims: BillClaim[];
+  participants: BillParticipant[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (patch: {
@@ -26,7 +28,7 @@ interface EditBillSheetProps {
     serviceChargeBps?: number;
     sstBps?: number;
     items: BillItem[];
-  }) => void;
+  }) => Promise<boolean>;
 }
 
 function toDraft(items: BillItem[]): EditDraftItem[] {
@@ -40,20 +42,29 @@ function toDraft(items: BillItem[]): EditDraftItem[] {
   }));
 }
 
-export function EditBillSheet({ bill, items, open, onOpenChange, onSave }: EditBillSheetProps) {
+export function EditBillSheet({ bill, items, claims, participants, open, onOpenChange, onSave }: EditBillSheetProps) {
   // key on open so a fresh draft state is created each time the sheet opens
   return open ? (
     <EditBillSheetInner
       key={`${bill.id}-${items.length}-${items[0]?.id ?? ""}`}
       bill={bill}
       items={items}
+      claims={claims}
+      participants={participants}
       onOpenChange={onOpenChange}
       onSave={onSave}
     />
   ) : null;
 }
 
-function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBillSheetProps, "open">) {
+function EditBillSheetInner({
+  bill,
+  items,
+  claims,
+  participants,
+  onOpenChange,
+  onSave,
+}: Omit<EditBillSheetProps, "open">) {
   // Rendered only when open=true; closing unmounts this tree entirely.
   const open = true;
   const [restaurantName, setRestaurantName] = useState(bill.restaurantName);
@@ -62,6 +73,7 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
   const [draftItems, setDraftItems] = useState<EditDraftItem[]>(toDraft(items));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [confirmDeleteIdx, setConfirmDeleteIdx] = useState<number | null>(null);
 
   function updateDraft(idx: number, patch: Partial<EditDraftItem>) {
     setDraftItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -72,7 +84,14 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
     return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
   }
 
-  function save() {
+  function claimerNamesFor(itemId: string | undefined): string[] {
+    if (!itemId) return [];
+    return claims
+      .filter((c) => c.itemId === itemId && c.qtyClaimed > 0)
+      .map((c) => participants.find((p) => p.id === c.participantId)?.name ?? "?");
+  }
+
+  async function save() {
     const payloadItems = draftItems
       .filter((it) => it.name.trim() || it.rm.trim())
       .map((it, i) => ({
@@ -89,16 +108,21 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
       setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
       return;
     }
+    if (draftItems.some((it) => isPriceOverCap(it.rm))) {
+      setError("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+      return;
+    }
     setError("");
     setSaving(true);
-    onSave({
+    const ok = await onSave({
       restaurantName: restaurantName.trim() || bill.restaurantName,
       serviceChargeBps,
       sstBps,
       items: payloadItems,
     });
     setSaving(false);
-    onOpenChange(false);
+    // Stay open on failure so the host's edits aren't thrown away.
+    if (ok) onOpenChange(false);
   }
 
   return (
@@ -195,13 +219,49 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
                   <button
                     type="button"
                     aria-label={`Buang item ${idx + 1}`}
-                    onClick={() => setDraftItems((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      if (claimerNamesFor(it.id).length > 0) {
+                        setConfirmDeleteIdx((prev) => (prev === idx ? null : idx));
+                      } else {
+                        setDraftItems((prev) => prev.filter((_, i) => i !== idx));
+                      }
+                    }}
                     disabled={draftItems.length === 1}
                     className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-40"
                   >
                     <X className="size-4" />
                   </button>
                 </div>
+                {confirmDeleteIdx === idx && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-alert/10 px-3 py-2 text-xs text-alert">
+                    <span>
+                      Item ini sudah dituntut oleh {claimerNamesFor(it.id).join(", ")}. Pasti nak buang?
+                    </span>
+                    <span className="flex gap-1.5">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        className="h-9"
+                        onClick={() => {
+                          setConfirmDeleteIdx(null);
+                          setDraftItems((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                      >
+                        Ya, Buang
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9"
+                        onClick={() => setConfirmDeleteIdx(null)}
+                      >
+                        Batal
+                      </Button>
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <div className="flex items-center rounded-lg border">
                     <button
@@ -234,6 +294,7 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
                       className={cn(
                         "h-11 pl-11 text-right font-mono tabular-nums",
                         invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
+                        isPriceOverCap(it.rm) && "border-destructive",
                       )}
                     />
                   </div>
@@ -266,8 +327,8 @@ function EditBillSheetInner({ bill, items, onOpenChange, onSave }: Omit<EditBill
             </Button>
           </div>
 
-          <Button className="h-12 text-base font-semibold" disabled={saving} onClick={save}>
-            <Check /> Simpan Edit
+          <Button className="h-12 text-base font-semibold" disabled={saving} onClick={() => void save()}>
+            <Check /> {saving ? "Menyimpan…" : "Simpan Edit"}
           </Button>
           </div>
         </div>

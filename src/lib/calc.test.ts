@@ -52,6 +52,12 @@ test("formatRM formats integer sen", () => {
   assert.equal(formatRM(5), "RM 0.05");
 });
 
+test("formatRM thousand separators", () => {
+  assert.equal(formatRM(123456), "RM 1,234.56");
+  assert.equal(formatRM(99999999), "RM 999,999.99");
+  assert.equal(formatRM(-123456), "-RM 1,234.56");
+});
+
 test("single item claim: full amount to one participant", () => {
   const bill = makeBill();
   const items = [makeItem({ id: "i1", name: "Roti Canai", totalPriceSen: 250 })];

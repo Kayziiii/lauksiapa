@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "cn";
 import { calculateBill, formatRM } from "@/lib/calc";
+import type { OverpaidAlert } from "@/lib/api";
 import type { Bill, BillCalculation, BillClaim, BillItem, BillParticipant } from "@/lib/types";
 import { EditBillSheet } from "@/components/edit-bill-sheet";
 import { PaySheet } from "@/components/pay-sheet";
@@ -23,7 +24,10 @@ interface SplitRoomProps {
   calc: BillCalculation;
 }
 
-type ApiPayload = SplitRoomProps & { resetPaidParticipantIds?: string[] };
+type ApiPayload = SplitRoomProps & {
+  resetPaidParticipantIds?: string[];
+  overpaidParticipants?: OverpaidAlert[];
+};
 
 const ME_KEY = (billId: string) => `lauksiapa_me_${billId}`;
 
@@ -38,6 +42,17 @@ export function SplitRoom(props: SplitRoomProps) {
   const [unclaimedOpen, setUnclaimedOpen] = useState(false);
   const [mutationError, setMutationError] = useState("");
   const [resetNotice, setResetNotice] = useState(false);
+  const [overpaidAlerts, setOverpaidAlerts] = useState<Record<string, OverpaidAlert>>({});
+
+  // Dismiss a refund alert once the participant toggles paid off themselves.
+  function dismissOverpaid(participantId: string) {
+    setOverpaidAlerts((prev) => {
+      if (!(participantId in prev)) return prev;
+      const next = { ...prev };
+      delete next[participantId];
+      return next;
+    });
+  }
 
   const storedMeId = useLocalStorage(ME_KEY(bill.id));
   const [pickedMeId, setPickedMeId] = useState<string | null>(null);
@@ -61,6 +76,26 @@ export function SplitRoom(props: SplitRoomProps) {
       if (meId && (data.resetPaidParticipantIds ?? []).includes(meId)) {
         setResetNotice(true);
       }
+      if ((data.overpaidParticipants ?? []).length > 0) {
+        setOverpaidAlerts((prev) => {
+          const next = { ...prev };
+          for (const a of data.overpaidParticipants ?? []) next[a.participantId] = a;
+          return next;
+        });
+      }
+      // An alert is stale once the participant is unpaid again or their
+      // total moved back up past the alert's snapshot.
+      setOverpaidAlerts((prev) => {
+        const next: Record<string, OverpaidAlert> = {};
+        for (const [pid, alert] of Object.entries(prev)) {
+          const p = data.participants.find((x) => x.id === pid);
+          const total = data.calc.participants.find((x) => x.participantId === pid)?.totalSen ?? 0;
+          if (p && p.isPaid && total >= alert.newTotalSen && total <= alert.prevTotalSen) {
+            next[pid] = alert;
+          }
+        }
+        return next;
+      });
     },
     [meId],
   );
@@ -120,17 +155,30 @@ export function SplitRoom(props: SplitRoomProps) {
     }
   }
 
-  async function patch(body: object) {
+  // Edit-sheet saves: race-guarded like post() so a 3s poll can't resurrect
+  // deleted items while the PATCH is in flight. Returns success for the sheet.
+  async function patch(body: object): Promise<boolean> {
     setMutationError("");
+    inFlightRef.current += 1;
+    mutationSeqRef.current += 1;
+    const seq = mutationSeqRef.current;
     try {
       const res = await fetch(`/api/bills/${bill.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (res.ok) applyPayload((await res.json()) as ApiPayload);
+      if (res.ok && mutationSeqRef.current === seq) {
+        applyPayload((await res.json()) as ApiPayload);
+        return true;
+      }
+      if (!res.ok) setMutationError("Tak dapat simpan edit — cuba lagi.");
+      return false;
     } catch {
-      /* transient network error -> next poll restores state */
+      setMutationError("Tak dapat simpan edit — cuba lagi.");
+      return false;
+    } finally {
+      inFlightRef.current -= 1;
     }
   }
 
@@ -300,6 +348,26 @@ export function SplitRoom(props: SplitRoomProps) {
             Jumlah kau naik! Status bayaran ditukar ke Belum Bayar — sila semak baki baru.
           </p>
         )}
+        {Object.entries(overpaidAlerts).map(([pid, a]) => (
+          <div
+            key={pid}
+            role="status"
+            className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-alert/10 px-3 py-2 text-xs leading-relaxed text-alert"
+          >
+            <span>
+              Lebih bayar! <span className="font-semibold">{a.name}</span> perlu refund{" "}
+              {formatRM(a.refundSen)} (total turun ke {formatRM(a.newTotalSen)}).
+            </span>
+            <button
+              type="button"
+              aria-label="Buang notis lebih bayar"
+              className="shrink-0 rounded px-1 font-semibold hover:bg-alert/20"
+              onClick={() => dismissOverpaid(pid)}
+            >
+              ✕
+            </button>
+          </div>
+        ))}
         {unclaimedList.length > 0 && (
           <div className="mt-2">
             <button
@@ -602,15 +670,22 @@ export function SplitRoom(props: SplitRoomProps) {
               >
                 <div className="flex min-w-0 flex-col">
                   <span className="truncate text-sm font-medium">{p.name}</span>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      "mt-0.5 w-fit",
-                      p.isPaid ? "border-settled/40 text-settled" : "border-alert/40 text-alert",
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "w-fit",
+                        p.isPaid ? "border-settled/40 text-settled" : "border-alert/40 text-alert",
+                      )}
+                    >
+                      {p.isPaid ? "Dah Bayar ✅" : "Belum Bayar"}
+                    </Badge>
+                    {overpaidAlerts[p.participantId] && (
+                      <Badge variant="outline" className="w-fit border-alert/40 text-alert">
+                        Lebih bayar {formatRM(overpaidAlerts[p.participantId].refundSen)} · Refund
+                      </Badge>
                     )}
-                  >
-                    {p.isPaid ? "Dah Bayar ✅" : "Belum Bayar"}
-                  </Badge>
+                  </div>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   <span className="font-mono text-sm font-semibold tabular-nums">
@@ -660,21 +735,25 @@ export function SplitRoom(props: SplitRoomProps) {
           items={items}
           myBreakdown={myCalc}
           allBreakdowns={calc.participants}
+          overpaidAlerts={Object.values(overpaidAlerts)}
           isHost={isHost}
           open={payOpen}
           onOpenChange={setPayOpen}
-          onPaid={() =>
+          onPaid={() => {
+            dismissOverpaid(me.id);
             void post(
               "/pay",
               { participantId: me.id },
               optimisticTogglePaid(me.id),
-            )
-          }
+            );
+          }}
         />
       )}
       <EditBillSheet
         bill={bill}
         items={items}
+        claims={claims}
+        participants={participants}
         open={editOpen}
         onOpenChange={setEditOpen}
         onSave={patch}

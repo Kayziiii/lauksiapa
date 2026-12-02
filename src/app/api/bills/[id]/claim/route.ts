@@ -2,7 +2,7 @@ import {
   badRequest,
   loadBillResponse,
   notFound,
-  resetPaidIfTotalIncreased,
+  reconcilePaidAfterChange,
   serverError,
 } from "@/lib/api";
 import { getBillStore } from "@/lib/store";
@@ -43,8 +43,13 @@ export async function POST(request: Request, ctx: RouteContext<"/api/bills/[id]/
       await store.upsertClaim(id, itemId, participantId, qty);
     }
 
-    const resetIds = await resetPaidIfTotalIncreased(store, id, before, await store.getBill(id) ?? before);
-    const res = await loadBillResponse(id, resetIds);
+    const { resetPaidParticipantIds, overpaidParticipants } = await reconcilePaidAfterChange(
+      store,
+      id,
+      before,
+      (await store.getBill(id)) ?? before,
+    );
+    const res = await loadBillResponse(id, resetPaidParticipantIds, overpaidParticipants);
     if (!res) return notFound();
     return Response.json(res);
   } catch (e) {

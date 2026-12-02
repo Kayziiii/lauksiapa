@@ -1,5 +1,6 @@
 import { badRequest, serverError } from "@/lib/api";
 import { getBillStore } from "@/lib/store";
+import { MAX_ITEM_SEN } from "@/lib/parse-sen";
 
 interface ItemInput {
   name?: unknown;
@@ -40,6 +41,9 @@ export async function POST(request: Request) {
       const qty = asInt(it.qty);
       const totalPriceSen = asInt(it.totalPriceSen);
       if (!name || qty < 1 || totalPriceSen < 0) throw new Error(`Item ${i + 1} tak sah`);
+      if (totalPriceSen > MAX_ITEM_SEN) {
+        throw new Error("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+      }
       return { name, qty, totalPriceSen, isShared: it.isShared === true };
     });
 
@@ -60,7 +64,10 @@ export async function POST(request: Request) {
     });
     return Response.json({ billId: bill.id }, { status: 201 });
   } catch (e) {
-    const msg = e instanceof Error && e.message.endsWith("tak sah") ? e.message : null;
+    const msg =
+      e instanceof Error && (e.message.endsWith("tak sah") || e.message.startsWith("Harga sebaris"))
+        ? e.message
+        : null;
     if (msg) return badRequest(msg);
     return serverError(e);
   }

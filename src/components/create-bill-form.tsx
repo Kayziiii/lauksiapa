@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import { formatRM } from "@/lib/calc";
-import { parsePositiveSen } from "@/lib/parse-sen";
+import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
 import { useLocalStorageJson, writeLocalStorage } from "@/lib/use-local-storage";
 
 interface DraftItem {
@@ -181,6 +181,7 @@ export function CreateBillForm() {
     return filled && (!it.name.trim() || parsePositiveSen(it.rm) <= 0);
   }
   const hasInvalidRow = items.some(rowIsInvalid);
+  const hasOverCapRow = items.some((it) => isPriceOverCap(it.rm));
 
   async function submit() {
     setError("");
@@ -197,6 +198,10 @@ export function CreateBillForm() {
         isShared: it.isShared,
       }))
       .filter((it) => it.name !== "" && it.totalPriceSen > 0);
+    if (hasOverCapRow) {
+      setError("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+      return;
+    }
     if (hasInvalidRow || payloadItems.length === 0) {
       setError("Harga setiap lauk/air mesti lebih daripada RM 0.00 (dan ada nama).");
       return;
@@ -364,6 +369,7 @@ export function CreateBillForm() {
                     className={cn(
                       "h-11 pl-11 text-right font-mono tabular-nums",
                       invalid && parsePositiveSen(it.rm) <= 0 && it.rm.trim() !== "" && "border-destructive",
+                      isPriceOverCap(it.rm) && "border-destructive",
                     )}
                   />
                 </div>

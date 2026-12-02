@@ -2,10 +2,11 @@ import {
   badRequest,
   loadBillResponse,
   notFound,
-  resetPaidIfTotalIncreased,
+  reconcilePaidAfterChange,
   serverError,
 } from "@/lib/api";
 import { getBillStore } from "@/lib/store";
+import { MAX_ITEM_SEN } from "@/lib/parse-sen";
 import type { BillItem } from "@/lib/types";
 
 interface PatchBody {
@@ -63,6 +64,9 @@ export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]
         const qty = asInt(it.qty) ?? existing?.qty ?? 1;
         const totalPriceSen = asInt(it.totalPriceSen) ?? existing?.totalPriceSen ?? 0;
         if (qty < 1 || totalPriceSen < 0) throw new Error(`Item ${i + 1} tak sah`);
+        if (totalPriceSen > MAX_ITEM_SEN) {
+          throw new Error("Harga sebaris maksimum RM 9,999.99 — semak kalau tertype no. akaun/telefon.");
+        }
         return {
           id: existing?.id ?? "",
           billId: id,
@@ -77,12 +81,17 @@ export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]
       await store.updateItems(id, items);
     }
 
-    const resetIds = await resetPaidIfTotalIncreased(store, id, snapshot, await store.getBill(id) ?? snapshot);
-    const res = await loadBillResponse(id, resetIds);
+    const { resetPaidParticipantIds, overpaidParticipants } = await reconcilePaidAfterChange(
+      store,
+      id,
+      snapshot,
+      (await store.getBill(id)) ?? snapshot,
+    );
+    const res = await loadBillResponse(id, resetPaidParticipantIds, overpaidParticipants);
     if (!res) return notFound();
     return Response.json(res);
   } catch (e) {
-    const msg = e instanceof Error && /tak sah|sekurang/.test(e.message) ? e.message : null;
+    const msg = e instanceof Error && /tak sah|sekurang|Harga sebaris/.test(e.message) ? e.message : null;
     if (msg) return badRequest(msg);
     return serverError(e);
   }

@@ -13,6 +13,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { formatRM } from "@/lib/calc";
+import type { OverpaidAlert } from "@/lib/api";
 import type { Bill, BillItem, ParticipantBreakdown } from "@/lib/types";
 
 interface PaySheetProps {
@@ -20,6 +21,7 @@ interface PaySheetProps {
   items: BillItem[];
   myBreakdown: ParticipantBreakdown | null;
   allBreakdowns: ParticipantBreakdown[];
+  overpaidAlerts: OverpaidAlert[];
   isHost: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -31,6 +33,7 @@ export function PaySheet({
   items,
   myBreakdown,
   allBreakdowns,
+  overpaidAlerts,
   isHost,
   open,
   onOpenChange,
@@ -91,6 +94,14 @@ export function PaySheet({
                     {formatRM(unpaidTotalSen)}
                   </span>
                 </div>
+                {overpaidAlerts.length > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Perlu refund</span>
+                    <span className="font-mono font-semibold tabular-nums text-alert">
+                      {overpaidAlerts.map((a) => `${a.name} ${formatRM(a.refundSen)}`).join(" · ")}
+                    </span>
+                  </div>
+                )}
               </section>
             )}
 

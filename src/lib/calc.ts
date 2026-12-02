@@ -8,10 +8,15 @@ import type {
   ParticipantBreakdown,
 } from "./types";
 
+const rmFormatter = new Intl.NumberFormat("en-MY", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export function formatRM(sen: number): string {
   const sign = sen < 0 ? "-" : "";
   const abs = Math.abs(Math.round(sen));
-  return `${sign}RM ${(abs / 100).toFixed(2)}`;
+  return `${sign}RM ${rmFormatter.format(abs / 100)}`;
 }
 
 // Split totalSen into n shares; leftover sen go to the first shares so the
