@@ -3,6 +3,7 @@ interface ParsedReceipt {
   items: { name: string; qty: number; totalPriceSen: number; isShared: boolean }[];
   serviceChargeBps: number;
   sstBps: number;
+  roundingSen?: number;
 }
 
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
@@ -32,11 +33,17 @@ function sanitizeParsed(raw: unknown): ParsedReceipt {
     : [];
   const clampBps = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) ? Math.min(10000, Math.max(0, Math.round(v))) : 0;
+  // "Rounding 0.01" -> 1, "-0.02" -> -2; clamped to BNM magnitude.
+  const clampRounding = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.min(5, Math.max(-5, Math.round(v)))
+      : 0;
   return {
     restaurantName: typeof obj.restaurantName === "string" ? obj.restaurantName.trim() : "",
     items,
     serviceChargeBps: clampBps(obj.serviceChargeBps),
     sstBps: clampBps(obj.sstBps),
+    roundingSen: clampRounding(obj.roundingSen),
   };
 }
 
@@ -61,12 +68,13 @@ export async function POST(request: Request) {
   }
 
   const prompt = `You read Malaysian restaurant receipts. Reply with STRICT raw JSON only — no markdown fences, no explanation, no commentary. Schema:
-{ "restaurantName": string, "items": [{ "name": string, "qty": number, "totalPriceSen": number, "isShared": boolean }], "serviceChargeBps": number, "sstBps": number }
+{ "restaurantName": string, "items": [{ "name": string, "qty": number, "totalPriceSen": number, "isShared": boolean }], "serviceChargeBps": number, "sstBps": number, "roundingSen": number }
 Rules:
 - totalPriceSen is the item line total in integer sen: RM 12.50 -> 1250.
 - Extract quantities from labels like "3x Teh Tarik" -> qty: 3 (default 1).
 - EXCLUDE these rows from items[]: Subtotal, Grand Total, Rounding, Cash, Change, Service Charge, SST/Tax, and any total lines.
 - Map 10% Service Charge -> serviceChargeBps: 1000 (else 0). Map 6% SST -> sstBps: 600, 8% -> 800 (else 0).
+- Map a "Rounding" cash-adjustment line to roundingSen in integer sen: "Rounding 0.01" -> 1, "-0.02" -> -2 (else 0). Ignore it in items[].
 - isShared: false for all items (users toggle kongsi themselves).`;
 
   try {

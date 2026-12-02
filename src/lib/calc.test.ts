@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { calculateBill, formatRM } from "./calc";
+import { calculateBill, computeBnmRoundingSen, formatRM } from "./calc";
 import type { Bill, BillClaim, BillItem, BillParticipant } from "./types";
 
 function makeBill(overrides: Partial<Bill> = {}): Bill {
@@ -348,6 +348,60 @@ test("zero-weight participant never receives remainder sen (Hamilton method)", (
   assert.equal(calc.participants[1].serviceChargeSen, 100);
   assert.equal(calc.participants[1].sstSen, 60);
   assert.equal(calc.participants[1].totalSen, 1160);
+});
+
+test("computeBnmRoundingSen maps all remainders", () => {
+  assert.equal(computeBnmRoundingSen(0), 0);
+  assert.equal(computeBnmRoundingSen(1), -1);
+  assert.equal(computeBnmRoundingSen(2), -2);
+  assert.equal(computeBnmRoundingSen(3), 2);
+  assert.equal(computeBnmRoundingSen(4), 1);
+  assert.equal(computeBnmRoundingSen(5), 0);
+  assert.equal(computeBnmRoundingSen(28479), 1); // -> 28480
+});
+
+test("BNM rounding: Rembayung receipt exact math (25890 + 10% SC + 1 = 28480)", () => {
+  const bill = makeBill({ serviceChargeBps: 1000, sstBps: 0, roundingSen: 1 });
+  // One item claimed fully by one participant so rounding lands on her.
+  const items = [makeItem({ id: "i1", name: "Hidangan Rembayung", qty: 1, totalPriceSen: 25890 })];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }),
+    makeParticipant({ id: "p2", name: "Aisyah" }),
+  ];
+  const claims = [makeClaim({ id: "c1", itemId: "i1", participantId: "p2", qtyClaimed: 1 })];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.itemsSubtotalSen, 25890);
+  assert.equal(calc.serviceChargeTotalSen, 2589);
+  assert.equal(calc.roundingSen, 1);
+  assert.equal(calc.grandTotalSen, 28480);
+  // Aisyah: 25890 + 2589 + 1 = 28480; Amin gets nothing (incl. no rounding).
+  assert.equal(calc.participants[1].totalSen, 28480);
+  assert.equal(calc.participants[0].totalSen, 0);
+  assert.equal(calc.participants[0].roundingSen, 0);
+  assert.equal(calc.participants[1].roundingSen, 1);
+});
+
+test("negative rounding skips zero-weight Host, lands on claimer", () => {
+  const bill = makeBill({ serviceChargeBps: 0, sstBps: 0, roundingSen: -2 });
+  const items = [makeItem({ id: "i1", name: "Mee", qty: 1, totalPriceSen: 1000 })];
+  const participants = [
+    makeParticipant({ id: "p1", name: "Amin" }), // host, no claims
+    makeParticipant({ id: "p2", name: "Aisyah" }),
+  ];
+  const claims = [makeClaim({ id: "c1", itemId: "i1", participantId: "p2", qtyClaimed: 1 })];
+
+  const calc = calculateBill(bill, items, participants, claims);
+  assert.equal(calc.grandTotalSen, 998);
+  assert.equal(calc.participants[0].roundingSen, 0);
+  assert.equal(calc.participants[0].totalSen, 0);
+  assert.equal(calc.participants[1].roundingSen, -2);
+  assert.equal(calc.participants[1].totalSen, 998);
+  // Participant totals still sum exactly to the grand total.
+  assert.equal(
+    calc.participants.reduce((a, b) => a + b.totalSen, 0),
+    calc.grandTotalSen,
+  );
 });
 
 test("no claims at all: everything unclaimed", () => {

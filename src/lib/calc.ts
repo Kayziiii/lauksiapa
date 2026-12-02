@@ -19,6 +19,14 @@ export function formatRM(sen: number): string {
   return `${sign}RM ${rmFormatter.format(abs / 100)}`;
 }
 
+// BNM 5-sen cash rounding: nearest multiple of 5, returned as the delta
+// (1 -> -1, 2 -> -2, 3 -> +2, 4 -> +1, 0 -> 0).
+export function computeBnmRoundingSen(sen: number): number {
+  const rem = ((sen % 5) + 5) % 5;
+  if (rem === 0) return 0;
+  return rem <= 2 ? -rem : 5 - rem;
+}
+
 // Split totalSen into n shares; leftover sen go to the first shares so the
 // parts always sum back to exactly totalSen.
 function splitEvenly(totalSen: number, n: number): number[] {
@@ -141,9 +149,19 @@ export function calculateBill(
   const scShares = distributePropSen(serviceChargeTotalSen, weights).slice(0, prelim.length);
   const sstShares = distributePropSen(sstTotalSen, weights).slice(0, prelim.length);
 
+  // BNM 5-sen cash rounding: same weights, sign carried separately so
+  // negative rounding and zero-weight participants behave cleanly.
+  const roundingSen = bill.roundingSen ?? 0;
+  const roundingShares = roundingSen !== 0
+    ? distributePropSen(Math.abs(roundingSen), weights)
+        .slice(0, prelim.length)
+        .map((s) => s * Math.sign(roundingSen) || 0) // `|| 0` kills -0 for empty shares
+    : prelim.map(() => 0);
+
   const participantBreakdowns: ParticipantBreakdown[] = prelim.map((x, i) => {
     const serviceChargeSen = scShares[i];
     const sstSen = sstShares[i];
+    const pRoundingSen = roundingShares[i];
     return {
       participantId: x.p.id,
       name: x.p.name,
@@ -152,7 +170,8 @@ export function calculateBill(
       subtotalSen: x.subtotalSen,
       serviceChargeSen,
       sstSen,
-      totalSen: x.subtotalSen + serviceChargeSen + sstSen,
+      roundingSen: pRoundingSen,
+      totalSen: x.subtotalSen + serviceChargeSen + sstSen + pRoundingSen,
     };
   });
 
@@ -162,10 +181,11 @@ export function calculateBill(
   return {
     claimedTotalSen,
     claimedGrandTotalSen,
-    grandTotalSen: itemsSubtotalSen + serviceChargeTotalSen + sstTotalSen,
+    grandTotalSen: itemsSubtotalSen + serviceChargeTotalSen + sstTotalSen + roundingSen,
     unclaimedTotalSen: itemStatus.reduce((a, b) => a + b.unclaimedSen, 0),
     serviceChargeTotalSen,
     sstTotalSen,
+    roundingSen,
     itemsSubtotalSen,
     participants: participantBreakdowns,
     items: itemStatus,

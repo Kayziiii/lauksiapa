@@ -144,6 +144,15 @@ export function PaySheet({
                   <span className="font-mono tabular-nums">{formatRM(myBreakdown.sstSen)}</span>
                 </div>
               )}
+              {myBreakdown.roundingSen !== 0 && (
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Rounding</span>
+                  <span className="font-mono tabular-nums">
+                    {myBreakdown.roundingSen > 0 ? "+" : ""}
+                    {formatRM(myBreakdown.roundingSen).replace("RM ", "")}
+                  </span>
+                </div>
+              )}
               <Separator className="border-dashed" />
               <div className="flex justify-between text-base font-bold">
                 <span>{isHost ? "Bahagian Kau" : "Jumlah Kau"}</span>

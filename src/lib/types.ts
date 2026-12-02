@@ -9,6 +9,7 @@ export interface Bill {
   bankAccountNo: string;
   serviceChargeBps: number; // 1000 = 10%
   sstBps: number; // 600 = 6%
+  roundingSen?: number; // BNM 5-sen cash rounding, -5..+5
   createdAt: string; // ISO
 }
 
@@ -46,6 +47,7 @@ export interface ParticipantBreakdown {
   subtotalSen: number;
   serviceChargeSen: number;
   sstSen: number;
+  roundingSen: number;
   totalSen: number;
 }
 
@@ -58,11 +60,12 @@ export interface ItemStatus {
 
 export interface BillCalculation {
   claimedTotalSen: number;
-  claimedGrandTotalSen: number; // claimed items + their proportional SC + SST
-  grandTotalSen: number; // items + service charge + SST
+  claimedGrandTotalSen: number; // claimed items + their proportional SC + SST + rounding
+  grandTotalSen: number; // items + service charge + SST + rounding
   unclaimedTotalSen: number;
   serviceChargeTotalSen: number;
   sstTotalSen: number;
+  roundingSen: number;
   itemsSubtotalSen: number;
   participants: ParticipantBreakdown[];
   items: ItemStatus[];

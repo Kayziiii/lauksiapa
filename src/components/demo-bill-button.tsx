@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { writeLocalStorage } from "@/lib/use-local-storage";
 
 export function DemoBillButton() {
   const router = useRouter();
@@ -23,6 +24,7 @@ export function DemoBillButton() {
       const res = await fetch("/api/bills/sample", { method: "POST" });
       const data = (await res.json()) as { billId?: string };
       if (res.ok && data.billId) {
+        writeLocalStorage(`lauksiapa_host_${data.billId}`, "1");
         setFetching(false);
         startTransition(() => {
           router.push(`/b/${data.billId}`);

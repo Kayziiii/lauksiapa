@@ -16,6 +16,7 @@ interface PatchBody {
   bankAccountNo?: unknown;
   serviceChargeBps?: unknown;
   sstBps?: unknown;
+  roundingSen?: unknown;
   items?: unknown;
 }
 
@@ -31,7 +32,10 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/bills/[id]"
   const { id } = await ctx.params;
   const res = await loadBillResponse(id);
   if (!res) return notFound();
-  return Response.json(res);
+  // Live split rooms: browser/CDN caches must never serve a stale snapshot.
+  return Response.json(res, {
+    headers: { "Cache-Control": "no-store, no-cache, must-revalidate" },
+  });
 }
 
 export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]">) {
@@ -55,6 +59,7 @@ export async function PATCH(request: Request, ctx: RouteContext<"/api/bills/[id]
       bankAccountNo: str(body.bankAccountNo) ?? snapshot.bill.bankAccountNo,
       serviceChargeBps: asInt(body.serviceChargeBps) ?? snapshot.bill.serviceChargeBps,
       sstBps: asInt(body.sstBps) ?? snapshot.bill.sstBps,
+      roundingSen: Math.min(5, Math.max(-5, asInt(body.roundingSen) ?? (snapshot.bill.roundingSen ?? 0))),
     });
 
     if (Array.isArray(body.items)) {

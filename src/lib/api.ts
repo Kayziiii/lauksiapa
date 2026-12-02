@@ -56,9 +56,9 @@ export async function reconcilePaidAfterChange(
       afterCalc.participants.find((x) => x.participantId === p.id)?.totalSen ?? 0;
 
     if (afterTotal === 0) {
-      // Never leave someone stuck "Dah Bayar" on RM 0.00.
+      // Never leave someone stuck "Dah Bayar" on RM 0.00 — but the total
+      // DROPPED, so no "Jumlah kau naik!" notice for them.
       await store.setPaid(billId, p.id, false);
-      resetPaidParticipantIds.push(p.id);
       if (beforeTotal > 0) {
         overpaidParticipants.push({
           participantId: p.id,

@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
-import { formatRM } from "@/lib/calc";
+import { computeBnmRoundingSen, formatRM } from "@/lib/calc";
 import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
 import { useLocalStorageJson, writeLocalStorage } from "@/lib/use-local-storage";
 
@@ -71,6 +71,7 @@ export function CreateBillForm() {
   ]);
   const [serviceChargeBps, setServiceChargeBps] = useState(1000);
   const [sstBps, setSstBps] = useState(600);
+  const [roundingSen, setRoundingSen] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -166,10 +167,15 @@ export function CreateBillForm() {
 
   const hasScannedOrItems = scanInfo !== "" || items.some((it) => it.name.trim() || it.rm.trim());
 
-  const itemsSubtotalSen = items.reduce((sum, it) => sum + parsePositiveSen(it.rm), 0);
+  // Over-cap rows are excluded from the live total — RM 100,000 typos must
+  // not silently inflate the preview.
+  const itemsSubtotalSen = items.reduce(
+    (sum, it) => sum + (isPriceOverCap(it.rm) ? 0 : parsePositiveSen(it.rm)),
+    0,
+  );
   const scSen = Math.round((itemsSubtotalSen * serviceChargeBps) / 10000);
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
-  const grandSen = itemsSubtotalSen + scSen + sstSen;
+  const grandSen = itemsSubtotalSen + scSen + sstSen + roundingSen;
 
   function updateItem(idx: number, patch: Partial<DraftItem>) {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -220,11 +226,13 @@ export function CreateBillForm() {
           bankAccountNo: effectiveBankAccountNo.trim(),
           serviceChargeBps,
           sstBps,
+          roundingSen,
           items: payloadItems,
         }),
       });
       const data = (await res.json()) as { billId?: string; error?: string };
       if (!res.ok || !data.billId) throw new Error(data.error ?? "Cipta bil gagal");
+      writeLocalStorage(`lauksiapa_host_${data.billId}`, "1");
       router.push(`/b/${data.billId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cipta bil gagal");
@@ -387,6 +395,11 @@ export function CreateBillForm() {
                   Kongsi
                 </button>
               </div>
+              {isPriceOverCap(it.rm) && (
+                <p role="alert" className="text-xs text-destructive">
+                  Maksimum RM 9,999.99 sebaris — semak kalau tersalah taip.
+                </p>
+              )}
             </div>
             );
           })}
@@ -439,6 +452,48 @@ export function CreateBillForm() {
                 {bps / 100}%
               </button>
             ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="w-24 shrink-0 text-xs text-muted-foreground">Rounding</span>
+            {[
+              { label: "RM 0.00", sen: 0 },
+              { label: "Auto 5-sen", sen: computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen) },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                aria-pressed={roundingSen === opt.sen}
+                onClick={() => setRoundingSen(opt.sen)}
+                className={cn(
+                  "h-9 flex-1 rounded-lg border text-xs font-medium tabular-nums transition-colors",
+                  roundingSen === opt.sen
+                    ? "border-primary bg-primary/10 font-semibold text-primary"
+                    : "border-border text-muted-foreground hover:bg-muted",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-label="Kurangkan rounding 1 sen"
+              onClick={() => setRoundingSen(Math.max(-5, roundingSen - 1))}
+              className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
+            >
+              −1
+            </button>
+            <button
+              type="button"
+              aria-label="Tambah rounding 1 sen"
+              onClick={() => setRoundingSen(Math.min(5, roundingSen + 1))}
+              className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
+            >
+              +1
+            </button>
+            <span className="w-14 shrink-0 text-right font-mono text-sm tabular-nums">
+              {roundingSen > 0 ? "+" : ""}
+              {roundingSen !== 0 ? formatRM(roundingSen).replace("RM ", "") : "0.00"}
+            </span>
           </div>
           <div className="flex items-baseline justify-between border-dashed pt-2 text-sm">
             <span className="text-muted-foreground">Jumlah + caj</span>

@@ -211,6 +211,7 @@ interface BillRow {
   bank_account_no: string;
   service_charge_bps: number;
   sst_bps: number;
+  rounding_sen?: number;
   created_at: string;
 }
 
@@ -259,6 +260,7 @@ export class SupabaseBillStore implements BillStore {
       bank_account_no: bill.bankAccountNo,
       service_charge_bps: bill.serviceChargeBps,
       sst_bps: bill.sstBps,
+      rounding_sen: bill.roundingSen ?? 0,
       created_at: bill.createdAt,
     };
   }
@@ -273,8 +275,28 @@ export class SupabaseBillStore implements BillStore {
       bankAccountNo: row.bank_account_no,
       serviceChargeBps: row.service_charge_bps,
       sstBps: row.sst_bps,
+      roundingSen: row.rounding_sen ?? 0,
       createdAt: row.created_at,
     };
+  }
+
+  // Inserts/updates send rounding_sen; if the migration hasn't run yet,
+  // retry without it so live prod keeps working.
+  private async upsertBillRow(row: BillRow, update: boolean): Promise<void> {
+    const table = this.client.from("bills");
+    const op = update ? table.update(row).eq("id", row.id) : table.insert(row);
+    const { error } = await op;
+    if (error && /rounding_sen/i.test(error.message)) {
+      const { rounding_sen: _omit, ...withoutRounding } = row;
+      void _omit;
+      const retry = update
+        ? this.client.from("bills").update(withoutRounding).eq("id", row.id)
+        : this.client.from("bills").insert(withoutRounding);
+      const { error: retryError } = await retry;
+      if (retryError) throw new Error(`Supabase upsert bill: ${retryError.message}`);
+      return;
+    }
+    if (error) throw new Error(`Supabase upsert bill: ${error.message}`);
   }
 
   private static itemToRow(item: BillItem): ItemRow {
@@ -313,8 +335,7 @@ export class SupabaseBillStore implements BillStore {
     const bill = { ...snapshot.bill, id: newId() };
     const client = this.client;
 
-    const { error } = await client.from("bills").insert(SupabaseBillStore.billToRow(bill));
-    if (error) throw new Error(`Supabase insert bill: ${error.message}`);
+    await this.upsertBillRow(SupabaseBillStore.billToRow(bill), false);
 
     if (snapshot.items.length > 0) {
       const { error: itemsErr } = await client
@@ -355,8 +376,7 @@ export class SupabaseBillStore implements BillStore {
     participant?: Pick<BillParticipant, "name">,
   ): Promise<Bill> {
     const client = this.client;
-    const { error } = await client.from("bills").insert(SupabaseBillStore.billToRow(bill));
-    if (error) throw new Error(`Supabase insert bill: ${error.message}`);
+    await this.upsertBillRow(SupabaseBillStore.billToRow(bill), false);
 
     const itemRows: ItemRow[] = items.map((it, i) => ({
       id: newId(8),
@@ -428,10 +448,23 @@ export class SupabaseBillStore implements BillStore {
     if (patch.bankAccountNo !== undefined) row.bank_account_no = patch.bankAccountNo;
     if (patch.serviceChargeBps !== undefined) row.service_charge_bps = patch.serviceChargeBps;
     if (patch.sstBps !== undefined) row.sst_bps = patch.sstBps;
+    if (patch.roundingSen !== undefined) row.rounding_sen = patch.roundingSen;
 
     if (Object.keys(row).length > 0) {
-      const { error } = await this.client.from("bills").update(row).eq("id", billId);
-      if (error) throw new Error(`Supabase update bill: ${error.message}`);
+      const table = this.client.from("bills");
+      const { error } = await table.update(row).eq("id", billId);
+      if (error && /rounding_sen/i.test(error.message) && row.rounding_sen !== undefined) {
+        // Migration not run yet — retry without the new column.
+        const { rounding_sen: _omit, ...withoutRounding } = row;
+        void _omit;
+        const { error: retryError } = await this.client
+          .from("bills")
+          .update(withoutRounding)
+          .eq("id", billId);
+        if (retryError) throw new Error(`Supabase update bill: ${retryError.message}`);
+      } else if (error) {
+        throw new Error(`Supabase update bill: ${error.message}`);
+      }
     }
     const snapshot = await this.getBill(billId);
     return snapshot?.bill ?? null;

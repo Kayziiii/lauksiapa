@@ -17,6 +17,7 @@ interface CreateBillBody {
   bankAccountNo?: unknown;
   serviceChargeBps?: unknown;
   sstBps?: unknown;
+  roundingSen?: unknown;
   items?: unknown;
 }
 
@@ -57,6 +58,7 @@ export async function POST(request: Request) {
         bankAccountNo: typeof body.bankAccountNo === "string" ? body.bankAccountNo.trim() : "",
         serviceChargeBps: Math.max(0, asInt(body.serviceChargeBps) || 0),
         sstBps: Math.max(0, asInt(body.sstBps) || 0),
+        roundingSen: Math.min(5, Math.max(-5, asInt(body.roundingSen) || 0)),
         createdAt: "",
       },
       items,

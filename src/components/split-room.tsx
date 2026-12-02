@@ -57,6 +57,10 @@ export function SplitRoom(props: SplitRoomProps) {
   const storedMeId = useLocalStorage(ME_KEY(bill.id));
   const [pickedMeId, setPickedMeId] = useState<string | null>(null);
   const meId = pickedMeId ?? storedMeId;
+  // Creator's browser is the trusted Host device; others get a confirmation.
+  const isHostDevice = useLocalStorage(`lauksiapa_host_${bill.id}`) === "1";
+  const [confirmHostPill, setConfirmHostPill] = useState(false);
+  const [refundDone, setRefundDone] = useState("");
 
   // Race guards: poll results are stale while a mutation is in flight.
   const inFlightRef = useRef(0);
@@ -84,10 +88,15 @@ export function SplitRoom(props: SplitRoomProps) {
         });
       }
       // An alert is stale once the participant is unpaid again or their
-      // total moved back up past the alert's snapshot.
+      // total moved back up past the alert's snapshot — except zero-total
+      // alerts, which stay until the host settles them via Dah Refund.
       setOverpaidAlerts((prev) => {
         const next: Record<string, OverpaidAlert> = {};
         for (const [pid, alert] of Object.entries(prev)) {
+          if (alert.newTotalSen === 0) {
+            next[pid] = alert;
+            continue;
+          }
           const p = data.participants.find((x) => x.id === pid);
           const total = data.calc.participants.find((x) => x.participantId === pid)?.totalSen ?? 0;
           if (p && p.isPaid && total >= alert.newTotalSen && total <= alert.prevTotalSen) {
@@ -104,7 +113,8 @@ export function SplitRoom(props: SplitRoomProps) {
     if (document.hidden || inFlightRef.current > 0) return;
     const seqAtStart = mutationSeqRef.current;
     try {
-      const res = await fetch(`/api/bills/${bill.id}`, { cache: "no-store" });
+      // Cache-busting query so intermediate caches can't reuse the response.
+      const res = await fetch(`/api/bills/${bill.id}?t=${Date.now()}`, { cache: "no-store" });
       // A mutation landed while this GET was in flight — its optimistic state
       // (or its own response) is newer than this snapshot.
       if (res.ok && mutationSeqRef.current === seqAtStart && inFlightRef.current === 0) {
@@ -115,11 +125,38 @@ export function SplitRoom(props: SplitRoomProps) {
     }
   }, [bill.id, applyPayload]);
 
-  // Live 3-second polling, paused while tab hidden.
+  // 2s polling + instant refresh when the tab becomes visible/focused again.
   useEffect(() => {
-    const timer = setInterval(() => void refresh(), 3000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => void refresh(), 2000);
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    const onFocus = () => void refresh();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [refresh]);
+
+  // Same-browser cross-tab sync: mutations broadcast, other tabs re-poll.
+  const broadcastRef = useRef<BroadcastChannel | null>(null);
+  const broadcastUpdate = useCallback(() => {
+    broadcastRef.current?.postMessage({ type: "updated" });
+  }, []);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(`lauksiapa_bill_${bill.id}`);
+    broadcastRef.current = channel;
+    channel.onmessage = () => void refresh();
+    return () => {
+      channel.close();
+      broadcastRef.current = null;
+    };
+  }, [bill.id, refresh]);
 
   // Claim / kongsi / pay mutations: optimistic first, reconcile after.
   async function post(
@@ -141,6 +178,7 @@ export function SplitRoom(props: SplitRoomProps) {
       });
       if (res.ok && mutationSeqRef.current === seq) {
         applyPayload((await res.json()) as ApiPayload);
+        broadcastUpdate();
       } else if (!res.ok) {
         setState(recompute(prev));
         setMutationError("Tak dapat simpan tuntutan — cuba lagi.");
@@ -170,6 +208,7 @@ export function SplitRoom(props: SplitRoomProps) {
       });
       if (res.ok && mutationSeqRef.current === seq) {
         applyPayload((await res.json()) as ApiPayload);
+        broadcastUpdate();
         return true;
       }
       if (!res.ok) setMutationError("Tak dapat simpan edit — cuba lagi.");
@@ -198,6 +237,7 @@ export function SplitRoom(props: SplitRoomProps) {
         setPickedMeId(data.participant.id);
         setNameInput("");
         applyPayload(data);
+        broadcastUpdate();
       }
     } finally {
       setJoining(false);
@@ -313,15 +353,17 @@ export function SplitRoom(props: SplitRoomProps) {
             <h1 className="min-w-0 truncate text-lg font-bold">{bill.restaurantName}</h1>
           </div>
           <div className="flex shrink-0 gap-1.5">
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Edit resit"
-              className="size-11"
-              onClick={() => setEditOpen(true)}
-            >
-              <Pencil className="size-4" />
-            </Button>
+            {isHost && (
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Edit resit"
+                className="size-11"
+                onClick={() => setEditOpen(true)}
+              >
+                <Pencil className="size-4" />
+              </Button>
+            )}
             <Button
               variant="outline"
               className="h-11"
@@ -348,6 +390,11 @@ export function SplitRoom(props: SplitRoomProps) {
             Jumlah kau naik! Status bayaran ditukar ke Belum Bayar — sila semak baki baru.
           </p>
         )}
+        {refundDone && (
+          <p role="status" className="mt-2 rounded-lg bg-settled/10 px-3 py-2 text-xs text-settled">
+            {refundDone}
+          </p>
+        )}
         {Object.entries(overpaidAlerts).map(([pid, a]) => (
           <div
             key={pid}
@@ -358,14 +405,27 @@ export function SplitRoom(props: SplitRoomProps) {
               Lebih bayar! <span className="font-semibold">{a.name}</span> perlu refund{" "}
               {formatRM(a.refundSen)} (total turun ke {formatRM(a.newTotalSen)}).
             </span>
-            <button
-              type="button"
-              aria-label="Buang notis lebih bayar"
-              className="shrink-0 rounded px-1 font-semibold hover:bg-alert/20"
-              onClick={() => dismissOverpaid(pid)}
-            >
-              ✕
-            </button>
+            <span className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                className="rounded bg-alert/20 px-2 py-1 font-semibold hover:bg-alert/30"
+                onClick={() => {
+                  setRefundDone(`Refund kepada ${a.name} ditanda selesai ✓`);
+                  dismissOverpaid(pid);
+                  setTimeout(() => setRefundDone(""), 4000);
+                }}
+              >
+                Dah Refund ✓
+              </button>
+              <button
+                type="button"
+                aria-label="Buang notis lebih bayar"
+                className="rounded px-1 font-semibold hover:bg-alert/20"
+                onClick={() => dismissOverpaid(pid)}
+              >
+                ✕
+              </button>
+            </span>
           </div>
         ))}
         {unclaimedList.length > 0 && (
@@ -399,25 +459,72 @@ export function SplitRoom(props: SplitRoomProps) {
         <Card>
           <CardContent className="flex flex-wrap items-center gap-2 p-3">
             <span className="text-xs font-medium text-muted-foreground">Siapa kau?</span>
-            {participants.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={p.id === meId}
-                onClick={() => {
-                  setPickedMeId(p.id);
-                  writeLocalStorage(ME_KEY(bill.id), p.id);
-                }}
-                className={cn(
-                  "flex h-11 max-w-[11rem] items-center overflow-hidden rounded-full border px-4 text-sm font-semibold transition-colors",
-                  p.id === meId
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-foreground hover:bg-muted",
-                )}
-              >
-                <span className="truncate">{p.name}</span>
-              </button>
-            ))}
+            {participants.map((p) => {
+              const isHostPill = p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase();
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={p.id === meId}
+                  onClick={() => {
+                    if (isHostPill && !isHostDevice) {
+                      // Guardrail: don't switch until they confirm they're the host.
+                      setConfirmHostPill(true);
+                      return;
+                    }
+                    setPickedMeId(p.id);
+                    writeLocalStorage(ME_KEY(bill.id), p.id);
+                  }}
+                  className={cn(
+                    "flex h-11 max-w-[11rem] items-center overflow-hidden rounded-full border px-4 text-sm font-semibold transition-colors",
+                    p.id === meId
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-foreground hover:bg-muted",
+                  )}
+                >
+                  <span className="truncate">
+                    {p.name}
+                    {isHostPill ? " · Host" : ""}
+                  </span>
+                </button>
+              );
+            })}
+            {confirmHostPill && (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-alert/10 px-3 py-2 text-xs text-alert">
+                <span>
+                  Ini Host bil ({bill.hostName}). Pasti kau {bill.hostName}?
+                </span>
+                <span className="flex gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => {
+                      writeLocalStorage(`lauksiapa_host_${bill.id}`, "1");
+                      setConfirmHostPill(false);
+                      const hostP = participants.find(
+                        (x) => x.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase(),
+                      );
+                      if (hostP) {
+                        setPickedMeId(hostP.id);
+                        writeLocalStorage(ME_KEY(bill.id), hostP.id);
+                      }
+                    }}
+                  >
+                    Ya, Saya Host
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => setConfirmHostPill(false)}
+                  >
+                    Batal
+                  </Button>
+                </span>
+              </div>
+            )}
             <div className="flex w-full gap-2">
               <Input
                 aria-label="Nama kau"
@@ -681,9 +788,19 @@ export function SplitRoom(props: SplitRoomProps) {
                       {p.isPaid ? "Dah Bayar ✅" : "Belum Bayar"}
                     </Badge>
                     {overpaidAlerts[p.participantId] && (
-                      <Badge variant="outline" className="w-fit border-alert/40 text-alert">
+                      <button
+                        type="button"
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-alert/40 bg-alert/10 px-2 text-xs font-semibold text-alert transition-colors hover:bg-alert/20"
+                        onClick={() => {
+                          const name = overpaidAlerts[p.participantId].name;
+                          setRefundDone(`Refund kepada ${name} ditanda selesai ✓`);
+                          dismissOverpaid(p.participantId);
+                          setTimeout(() => setRefundDone(""), 4000);
+                        }}
+                      >
                         Lebih bayar {formatRM(overpaidAlerts[p.participantId].refundSen)} · Refund
-                      </Badge>
+                        <span className="font-bold">Dah Refund ✓</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -691,7 +808,7 @@ export function SplitRoom(props: SplitRoomProps) {
                   <span className="font-mono text-sm font-semibold tabular-nums">
                     {formatRM(p.totalSen)}
                   </span>
-                  {!p.isPaid && (
+                  {!p.isPaid && p.totalSen > 0 && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -749,15 +866,17 @@ export function SplitRoom(props: SplitRoomProps) {
           }}
         />
       )}
-      <EditBillSheet
-        bill={bill}
-        items={items}
-        claims={claims}
-        participants={participants}
-        open={editOpen}
-        onOpenChange={setEditOpen}
-        onSave={patch}
-      />
+      {isHost && (
+        <EditBillSheet
+          bill={bill}
+          items={items}
+          claims={claims}
+          participants={participants}
+          open={editOpen}
+          onOpenChange={setEditOpen}
+          onSave={patch}
+        />
+      )}
     </main>
   );
 }

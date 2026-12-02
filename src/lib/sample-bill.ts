@@ -44,6 +44,7 @@ export function createSampleBill(): SampleBillData {
     bankAccountNo: "1234567890123",
     serviceChargeBps: 1000,
     sstBps: 600,
+    roundingSen: 0,
     createdAt: now,
   };
 

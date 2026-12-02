@@ -13,6 +13,7 @@ create table if not exists bills (
   bank_account_no text not null default '',
   service_charge_bps integer not null default 0,
   sst_bps integer not null default 0,
+  rounding_sen integer not null default 0,
   created_at timestamptz not null default now()
 );
 
@@ -70,3 +71,6 @@ create policy "anon full access bill_claims" on bill_claims
 
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table public.bills, public.bill_items, public.bill_participants, public.bill_claims to anon, authenticated;
+
+-- Idempotent migration for databases created before rounding existed.
+alter table public.bills add column if not exists rounding_sen integer not null default 0;
