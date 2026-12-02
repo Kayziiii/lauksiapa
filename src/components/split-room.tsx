@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Check, ChevronDown, ChevronUp, Copy, Minus, Plus, Pencil, Share2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronUp, Copy, Minus, Plus, Pencil, Share2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -221,6 +221,36 @@ export function SplitRoom(props: SplitRoomProps) {
     }
   }
 
+  // Host removing a typo/zero-balance member — race-guarded like other mutations.
+  async function removeParticipant(participantId: string) {
+    setMutationError("");
+    inFlightRef.current += 1;
+    mutationSeqRef.current += 1;
+    const seq = mutationSeqRef.current;
+    try {
+      const res = await fetch(`/api/bills/${bill.id}/participants`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ participantId }),
+      });
+      if (res.ok && mutationSeqRef.current === seq) {
+        applyPayload((await res.json()) as ApiPayload);
+        broadcastUpdate();
+        if (meId === participantId) {
+          setPickedMeId(null);
+          localStorage.removeItem(ME_KEY(bill.id));
+        }
+      } else if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setMutationError(data?.error ?? "Tak dapat buang ahli.");
+      }
+    } catch {
+      setMutationError("Tak dapat buang ahli — cuba lagi.");
+    } finally {
+      inFlightRef.current -= 1;
+    }
+  }
+
   async function join() {
     const name = nameInput.trim();
     if (!name) return;
@@ -273,7 +303,10 @@ export function SplitRoom(props: SplitRoomProps) {
       .filter((c) => c.itemId === item.id && c.qtyClaimed > 0)
       .map((c) => {
         const name = participants.find((p) => p.id === c.participantId)?.name ?? "?";
-        return c.qtyClaimed > 1 ? `${name} ×${c.qtyClaimed}` : name;
+        // ×N only on personal multi-qty items — never on 1x or Kongsi dishes.
+        return item.qty > 1 && !item.isShared && c.qtyClaimed > 1
+          ? `${name} ×${c.qtyClaimed}`
+          : name;
       });
   }
 
@@ -788,19 +821,23 @@ export function SplitRoom(props: SplitRoomProps) {
                       {p.isPaid ? "Dah Bayar ✅" : "Belum Bayar"}
                     </Badge>
                     {overpaidAlerts[p.participantId] && (
-                      <button
-                        type="button"
-                        className="inline-flex h-7 items-center gap-1 rounded-full border border-alert/40 bg-alert/10 px-2 text-xs font-semibold text-alert transition-colors hover:bg-alert/20"
-                        onClick={() => {
-                          const name = overpaidAlerts[p.participantId].name;
-                          setRefundDone(`Refund kepada ${name} ditanda selesai ✓`);
-                          dismissOverpaid(p.participantId);
-                          setTimeout(() => setRefundDone(""), 4000);
-                        }}
-                      >
-                        Lebih bayar {formatRM(overpaidAlerts[p.participantId].refundSen)} · Refund
-                        <span className="font-bold">Dah Refund ✓</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="inline-flex h-7 items-center rounded-lg border border-alert/40 bg-alert/10 px-2 text-xs font-semibold text-alert">
+                          Lebih bayar {formatRM(overpaidAlerts[p.participantId].refundSen)} · Refund
+                        </span>
+                        <button
+                          type="button"
+                          className="inline-flex h-7 items-center rounded-lg border border-alert/40 bg-alert/10 px-2 text-xs font-semibold text-alert transition-colors hover:bg-alert/20"
+                          onClick={() => {
+                            const name = overpaidAlerts[p.participantId].name;
+                            setRefundDone(`Refund kepada ${name} ditanda selesai ✓`);
+                            dismissOverpaid(p.participantId);
+                            setTimeout(() => setRefundDone(""), 4000);
+                          }}
+                        >
+                          Dah Refund ✓
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -808,16 +845,34 @@ export function SplitRoom(props: SplitRoomProps) {
                   <span className="font-mono text-sm font-semibold tabular-nums">
                     {formatRM(p.totalSen)}
                   </span>
-                  {!p.isPaid && p.totalSen > 0 && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-9"
-                      onClick={() => whatsAppCollect(participants.find((x) => x.id === p.participantId)!)}
-                    >
-                      <Share2 className="size-3.5" /> Kutip via WhatsApp
-                    </Button>
-                  )}
+                  <div className="flex gap-1.5">
+                    {!p.isPaid && p.totalSen > 0 && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-9"
+                        onClick={() => whatsAppCollect(participants.find((x) => x.id === p.participantId)!)}
+                      >
+                        <Share2 className="size-3.5" /> Kutip via WhatsApp
+                      </Button>
+                    )}
+                    {isHost &&
+                      !(
+                        p.name.trim().toLowerCase() === bill.hostName.trim().toLowerCase()
+                      ) &&
+                      !p.isPaid &&
+                      p.totalSen === 0 && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-9 px-2.5"
+                          aria-label={`Buang ${p.name}`}
+                          onClick={() => void removeParticipant(p.participantId)}
+                        >
+                          <X className="size-3.5" /> Buang
+                        </Button>
+                      )}
+                  </div>
                 </div>
               </div>
             ))}

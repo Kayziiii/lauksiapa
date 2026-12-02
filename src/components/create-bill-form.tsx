@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import { computeBnmRoundingSen, formatRM } from "@/lib/calc";
+import { compressQrImage, compressReceiptImage } from "@/lib/compress-image";
 import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
 import { useLocalStorageJson, writeLocalStorage } from "@/lib/use-local-storage";
 
@@ -34,31 +35,6 @@ interface ScannedReceipt {
   sstBps?: number;
 }
 
-// Draw at maxSide, then walk JPEG quality down to the byte budget.
-async function compressImage(
-  file: File,
-  maxSide: number,
-  maxBytes: number,
-): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  let quality = 0.85;
-  let dataUrl = canvas.toDataURL("image/jpeg", quality);
-  while (dataUrl.length > maxBytes * 1.37 && quality > 0.3) {
-    quality -= 0.15;
-    dataUrl = canvas.toDataURL("image/jpeg", quality);
-  }
-  return dataUrl;
-}
-
-// QR thumbnails have a small budget; receipts stay sharper for OCR.
-const compressQrImage = (file: File) => compressImage(file, 800, 150_000);
-const compressReceiptImage = (file: File) => compressImage(file, 1400, 900_000);
-
 export function CreateBillForm() {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -71,7 +47,8 @@ export function CreateBillForm() {
   ]);
   const [serviceChargeBps, setServiceChargeBps] = useState(1000);
   const [sstBps, setSstBps] = useState(600);
-  const [roundingSen, setRoundingSen] = useState(0);
+  const [roundingMode, setRoundingMode] = useState<"none" | "auto" | "manual">("none");
+  const [manualRoundingSen, setManualRoundingSen] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -175,7 +152,15 @@ export function CreateBillForm() {
   );
   const scSen = Math.round((itemsSubtotalSen * serviceChargeBps) / 10000);
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
-  const grandSen = itemsSubtotalSen + scSen + sstSen + roundingSen;
+  // "auto" recomputes live so editing a price never leaves a stale delta.
+  const autoRoundingSen = computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen);
+  const effectiveRoundingSen =
+    roundingMode === "auto"
+      ? autoRoundingSen
+      : roundingMode === "manual"
+        ? manualRoundingSen
+        : 0;
+  const grandSen = itemsSubtotalSen + scSen + sstSen + effectiveRoundingSen;
 
   function updateItem(idx: number, patch: Partial<DraftItem>) {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -226,7 +211,7 @@ export function CreateBillForm() {
           bankAccountNo: effectiveBankAccountNo.trim(),
           serviceChargeBps,
           sstBps,
-          roundingSen,
+          roundingSen: effectiveRoundingSen,
           items: payloadItems,
         }),
       });
@@ -453,31 +438,41 @@ export function CreateBillForm() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="w-24 shrink-0 text-xs text-muted-foreground">Rounding</span>
-            {[
-              { label: "RM 0.00", sen: 0 },
-              { label: "Auto 5-sen", sen: computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen) },
-            ].map((opt) => (
-              <button
-                key={opt.label}
-                type="button"
-                aria-pressed={roundingSen === opt.sen}
-                onClick={() => setRoundingSen(opt.sen)}
-                className={cn(
-                  "h-9 flex-1 rounded-lg border text-xs font-medium tabular-nums transition-colors",
-                  roundingSen === opt.sen
-                    ? "border-primary bg-primary/10 font-semibold text-primary"
-                    : "border-border text-muted-foreground hover:bg-muted",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
+            <button
+              type="button"
+              aria-pressed={roundingMode === "none"}
+              onClick={() => setRoundingMode("none")}
+              className={cn(
+                "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                roundingMode === "none"
+                  ? "border-primary bg-primary/10 font-semibold text-primary"
+                  : "border-border text-muted-foreground hover:bg-muted",
+              )}
+            >
+              RM 0.00
+            </button>
+            <button
+              type="button"
+              aria-pressed={roundingMode === "auto"}
+              onClick={() => setRoundingMode("auto")}
+              className={cn(
+                "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                roundingMode === "auto"
+                  ? "border-primary bg-primary/10 font-semibold text-primary"
+                  : "border-border text-muted-foreground hover:bg-muted",
+              )}
+            >
+              Auto 5-sen
+            </button>
             <button
               type="button"
               aria-label="Kurangkan rounding 1 sen"
-              onClick={() => setRoundingSen(Math.max(-5, roundingSen - 1))}
+              onClick={() => {
+                setRoundingMode("manual");
+                setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
+              }}
               className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
             >
               −1
@@ -485,14 +480,17 @@ export function CreateBillForm() {
             <button
               type="button"
               aria-label="Tambah rounding 1 sen"
-              onClick={() => setRoundingSen(Math.min(5, roundingSen + 1))}
+              onClick={() => {
+                setRoundingMode("manual");
+                setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
+              }}
               className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
             >
               +1
             </button>
-            <span className="w-14 shrink-0 text-right font-mono text-sm tabular-nums">
-              {roundingSen > 0 ? "+" : ""}
-              {roundingSen !== 0 ? formatRM(roundingSen).replace("RM ", "") : "0.00"}
+            <span className="ml-auto shrink-0 font-mono text-sm tabular-nums">
+              {effectiveRoundingSen > 0 ? "+" : ""}
+              {effectiveRoundingSen !== 0 ? formatRM(effectiveRoundingSen).replace("RM ", "") : "0.00"}
             </span>
           </div>
           <div className="flex items-baseline justify-between border-dashed pt-2 text-sm">

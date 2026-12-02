@@ -1,13 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Plus, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { Check, Plus, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "cn";
 import { computeBnmRoundingSen, formatRM } from "@/lib/calc";
+import { compressQrImage } from "@/lib/compress-image";
 import { isPriceOverCap, parsePositiveSen } from "@/lib/parse-sen";
+import { writeLocalStorage } from "@/lib/use-local-storage";
 import type { Bill, BillClaim, BillItem, BillParticipant } from "@/lib/types";
 
 interface EditDraftItem extends Partial<BillItem> {
@@ -29,6 +31,9 @@ interface EditBillSheetProps {
     serviceChargeBps?: number;
     sstBps?: number;
     roundingSen?: number;
+    duitnowQrDataUrl?: string;
+    bankName?: string;
+    bankAccountNo?: string;
     items: BillItem[];
   }) => Promise<boolean>;
 }
@@ -42,6 +47,11 @@ function toDraft(items: BillItem[]): EditDraftItem[] {
     isShared: it.isShared,
     sortOrder: it.sortOrder,
   }));
+}
+
+// Initial subtotal from the saved bill (not the live draft).
+function billSubtotal(items: BillItem[]): number {
+  return items.reduce((sum, it) => sum + it.totalPriceSen, 0);
 }
 
 export function EditBillSheet({ bill, items, claims, participants, open, onOpenChange, onSave }: EditBillSheetProps) {
@@ -69,14 +79,19 @@ function EditBillSheetInner({
 }: Omit<EditBillSheetProps, "open">) {
   // Rendered only when open=true; closing unmounts this tree entirely.
   const open = true;
+  const qrFileRef = useRef<HTMLInputElement>(null);
   const [restaurantName, setRestaurantName] = useState(bill.restaurantName);
   const [serviceChargeBps, setServiceChargeBps] = useState(bill.serviceChargeBps);
   const [sstBps, setSstBps] = useState(bill.sstBps);
-  const [roundingSen, setRoundingSen] = useState(bill.roundingSen ?? 0);
   const [draftItems, setDraftItems] = useState<EditDraftItem[]>(toDraft(items));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [confirmDeleteIdx, setConfirmDeleteIdx] = useState<number | null>(null);
+
+  // Host payment details — prefilled, persisted to localStorage on save.
+  const [qrDataUrl, setQrDataUrl] = useState(bill.duitnowQrDataUrl);
+  const [bankName, setBankName] = useState(bill.bankName);
+  const [bankAccountNo, setBankAccountNo] = useState(bill.bankAccountNo);
 
   // Over-cap rows excluded so typos never inflate the live subtotal.
   const itemsSubtotalSen = draftItems.reduce(
@@ -85,6 +100,34 @@ function EditBillSheetInner({
   );
   const scSen = Math.round((itemsSubtotalSen * serviceChargeBps) / 10000);
   const sstSen = Math.round((itemsSubtotalSen * sstBps) / 10000);
+
+  // "auto" matches the current receipt's natural BNM delta; a stored value
+  // that matches it re-selects auto, anything non-zero is manual.
+  const autoRoundingSen = computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen);
+  const [roundingMode, setRoundingMode] = useState<"none" | "auto" | "manual">(() => {
+    const stored = bill.roundingSen ?? 0;
+    if (stored === 0) return "none";
+    if (stored === computeBnmRoundingSen(billSubtotal(items) + Math.round((billSubtotal(items) * bill.serviceChargeBps) / 10000) + Math.round((billSubtotal(items) * bill.sstBps) / 10000))) {
+      return "auto";
+    }
+    return "manual";
+  });
+  const [manualRoundingSen, setManualRoundingSen] = useState(bill.roundingSen ?? 0);
+  const effectiveRoundingSen =
+    roundingMode === "auto"
+      ? autoRoundingSen
+      : roundingMode === "manual"
+        ? manualRoundingSen
+        : 0;
+
+  async function onQrFile(file: File) {
+    try {
+      const dataUrl = await compressQrImage(file);
+      setQrDataUrl(dataUrl);
+    } catch {
+      setError("Gambar QR tak boleh diproses, cuba gambar lain.");
+    }
+  }
 
   function updateDraft(idx: number, patch: Partial<EditDraftItem>) {
     setDraftItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -129,9 +172,21 @@ function EditBillSheetInner({
       restaurantName: restaurantName.trim() || bill.restaurantName,
       serviceChargeBps,
       sstBps,
-      roundingSen,
+      roundingSen: effectiveRoundingSen,
+      duitnowQrDataUrl: qrDataUrl,
+      bankName: bankName.trim(),
+      bankAccountNo: bankAccountNo.trim(),
       items: payloadItems,
     });
+    if (ok) {
+      // Keep the host's remembered payment details in sync.
+      writeLocalStorage("lauksiapa_host_payment", JSON.stringify({
+        ...JSON.parse(localStorage.getItem("lauksiapa_host_payment") ?? "{}"),
+        duitnowQrDataUrl: qrDataUrl,
+        bankName: bankName.trim(),
+        bankAccountNo: bankAccountNo.trim(),
+      }));
+    }
     setSaving(false);
     // Stay open on failure so the host's edits aren't thrown away.
     if (ok) onOpenChange(false);
@@ -207,31 +262,41 @@ function EditBillSheetInner({
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="w-24 shrink-0 text-xs text-muted-foreground">Rounding</span>
-              {[
-                { label: "RM 0.00", sen: 0 },
-                { label: "Auto 5-sen", sen: computeBnmRoundingSen(itemsSubtotalSen + scSen + sstSen) },
-              ].map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  aria-pressed={roundingSen === opt.sen}
-                  onClick={() => setRoundingSen(opt.sen)}
-                  className={cn(
-                    "h-9 flex-1 rounded-lg border text-xs font-medium tabular-nums transition-colors",
-                    roundingSen === opt.sen
-                      ? "border-primary bg-primary/10 font-semibold text-primary"
-                      : "border-border text-muted-foreground hover:bg-muted",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                aria-pressed={roundingMode === "none"}
+                onClick={() => setRoundingMode("none")}
+                className={cn(
+                  "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                  roundingMode === "none"
+                    ? "border-primary bg-primary/10 font-semibold text-primary"
+                    : "border-border text-muted-foreground hover:bg-muted",
+                )}
+              >
+                RM 0.00
+              </button>
+              <button
+                type="button"
+                aria-pressed={roundingMode === "auto"}
+                onClick={() => setRoundingMode("auto")}
+                className={cn(
+                  "h-9 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors",
+                  roundingMode === "auto"
+                    ? "border-primary bg-primary/10 font-semibold text-primary"
+                    : "border-border text-muted-foreground hover:bg-muted",
+                )}
+              >
+                Auto 5-sen
+              </button>
               <button
                 type="button"
                 aria-label="Kurangkan rounding 1 sen"
-                onClick={() => setRoundingSen(Math.max(-5, roundingSen - 1))}
+                onClick={() => {
+                  setRoundingMode("manual");
+                  setManualRoundingSen(Math.max(-5, effectiveRoundingSen - 1));
+                }}
                 className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
               >
                 −1
@@ -239,15 +304,74 @@ function EditBillSheetInner({
               <button
                 type="button"
                 aria-label="Tambah rounding 1 sen"
-                onClick={() => setRoundingSen(Math.min(5, roundingSen + 1))}
+                onClick={() => {
+                  setRoundingMode("manual");
+                  setManualRoundingSen(Math.min(5, effectiveRoundingSen + 1));
+                }}
                 className="h-9 w-9 rounded-lg border text-sm font-semibold text-muted-foreground hover:bg-muted"
               >
                 +1
               </button>
-              <span className="w-14 shrink-0 text-right font-mono text-sm tabular-nums">
-                {roundingSen > 0 ? "+" : ""}
-                {roundingSen !== 0 ? formatRM(roundingSen).replace("RM ", "") : "0.00"}
+              <span className="ml-auto shrink-0 font-mono text-sm tabular-nums">
+                {effectiveRoundingSen > 0 ? "+" : ""}
+                {effectiveRoundingSen !== 0 ? formatRM(effectiveRoundingSen).replace("RM ", "") : "0.00"}
               </span>
+            </div>
+          </div>
+
+          {/* DuitNow QR & Bank Host */}
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium">DuitNow QR & Bank Host</span>
+            <input
+              ref={qrFileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void onQrFile(file);
+                e.target.value = "";
+              }}
+            />
+            {qrDataUrl ? (
+              <div className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element -- data URL, no optimizer needed */}
+                <img src={qrDataUrl} alt="DuitNow QR host" className="size-20 rounded-lg border object-cover" />
+                <div className="flex flex-col gap-1.5">
+                  <Button type="button" variant="outline" className="h-11" onClick={() => qrFileRef.current?.click()}>
+                    <Upload /> Ganti QR
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11"
+                    onClick={() => setQrDataUrl("")}
+                  >
+                    <X /> Buang QR
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button type="button" variant="outline" className="h-11" onClick={() => qrFileRef.current?.click()}>
+                <Upload /> Upload QR DuitNow
+              </Button>
+            )}
+            <div className="flex gap-2">
+              <Input
+                aria-label="Nama bank"
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                placeholder="Nama Bank"
+                className="h-11 flex-1"
+              />
+              <Input
+                aria-label="No. akaun"
+                inputMode="numeric"
+                value={bankAccountNo}
+                onChange={(e) => setBankAccountNo(e.target.value)}
+                placeholder="No. Akaun"
+                className="h-11 flex-1 font-mono"
+              />
             </div>
           </div>
 

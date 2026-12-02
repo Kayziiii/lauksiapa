@@ -22,6 +22,7 @@ export interface BillStore {
   getBill(billId: string): Promise<BillSnapshot | null>;
   updateBill(billId: string, patch: Partial<Bill>): Promise<Bill | null>;
   upsertParticipant(billId: string, name: string): Promise<BillParticipant | null>;
+  deleteParticipant(billId: string, participantId: string): Promise<boolean>;
   togglePaid(billId: string, participantId: string): Promise<BillParticipant | null>;
   setPaid(billId: string, participantId: string, isPaid: boolean): Promise<void>;
   upsertClaim(billId: string, itemId: string, participantId: string, qtyClaimed: number): Promise<void>;
@@ -141,6 +142,17 @@ export class LocalJsonBillStore implements BillStore {
     return participant;
   }
 
+  async deleteParticipant(billId: string, participantId: string): Promise<boolean> {
+    const db = await this.read();
+    if (!db.bills[billId]) return false;
+    const exists = (db.participants[billId] ?? []).some((p) => p.id === participantId);
+    if (!exists) return false;
+    db.participants[billId] = (db.participants[billId] ?? []).filter((p) => p.id !== participantId);
+    db.claims[billId] = (db.claims[billId] ?? []).filter((c) => c.participantId !== participantId);
+    await this.write(db);
+    return true;
+  }
+
   async togglePaid(billId: string, participantId: string): Promise<BillParticipant | null> {
     const db = await this.read();
     if (!db.bills[billId]) return null;
@@ -194,9 +206,8 @@ export class LocalJsonBillStore implements BillStore {
       billId,
       sortOrder: item.sortOrder ?? i,
     }));
-    // Remove claims that point at items that no longer exist (post-ID-assignment).
-    const itemIds = new Set(db.items[billId].map((i) => i.id));
-    db.claims[billId] = (db.claims[billId] ?? []).filter((c) => itemIds.has(c.itemId));
+    // Remove claims for deleted items and clamp stale counts to new stock.
+    db.claims[billId] = clampClaims(db.claims[billId] ?? [], db.items[billId]);
     await this.write(db);
   }
 }
@@ -242,6 +253,29 @@ interface ClaimRow {
 }
 
 const newId = (len = 10) => crypto.randomUUID().replace(/-/g, "").slice(0, len);
+
+// After items change (qty lowered, kongsi toggled), stale claims must be
+// clamped so nobody holds qtyClaimed > 1 on a 1x/kongsi item or a total
+// above the new stock.
+function clampClaims(claims: BillClaim[], items: BillItem[]): BillClaim[] {
+  const byId = new Map(items.map((it) => [it.id, it]));
+  const perItem = new Map<string, number>();
+  const kept: BillClaim[] = [];
+  for (const c of claims) {
+    const item = byId.get(c.itemId);
+    if (!item || c.qtyClaimed <= 0) continue;
+    if (item.isShared || item.qty === 1) {
+      kept.push({ ...c, qtyClaimed: 1 });
+      continue;
+    }
+    const used = perItem.get(c.itemId) ?? 0;
+    const allowed = Math.min(c.qtyClaimed, item.qty - used);
+    if (allowed <= 0) continue; // excess claim dropped entirely
+    perItem.set(c.itemId, used + allowed);
+    kept.push({ ...c, qtyClaimed: allowed });
+  }
+  return kept;
+}
 
 export class SupabaseBillStore implements BillStore {
   private readonly client: SupabaseClient;
@@ -532,6 +566,18 @@ export class SupabaseBillStore implements BillStore {
     };
   }
 
+  async deleteParticipant(billId: string, participantId: string): Promise<boolean> {
+    const client = this.client;
+    // Claims cascade on participant delete (FK on delete cascade).
+    const { error } = await client
+      .from("bill_participants")
+      .delete()
+      .eq("id", participantId)
+      .eq("bill_id", billId);
+    if (error) throw new Error(`Supabase delete participant: ${error.message}`);
+    return true;
+  }
+
   async setPaid(billId: string, participantId: string, isPaid: boolean): Promise<void> {
     const { error } = await this.client
       .from("bill_participants")
@@ -598,6 +644,37 @@ export class SupabaseBillStore implements BillStore {
     if (removedIds.length > 0) {
       const { error: delErr } = await client.from("bill_items").delete().in("id", removedIds);
       if (delErr) throw new Error(`Supabase delete items: ${delErr.message}`);
+    }
+
+    // Clamp stale claims to the new item stock (claims for deleted items
+    // were already cascade-removed by the delete above).
+    const { data: claimRows, error: claimErr } = await client
+      .from("bill_claims")
+      .select("*")
+      .eq("bill_id", billId);
+    if (claimErr) throw new Error(`Supabase list claims: ${claimErr.message}`);
+    const currentClaims = (claimRows as ClaimRow[]).map((c) => ({
+      id: c.id,
+      billId: c.bill_id,
+      itemId: c.item_id,
+      participantId: c.participant_id,
+      qtyClaimed: c.qty_claimed,
+    }));
+    const clamped = clampClaims(currentClaims, items);
+    for (let i = 0; i < currentClaims.length; i++) {
+      if (clamped.find((c) => c.id === currentClaims[i].id)?.qtyClaimed !== currentClaims[i].qtyClaimed) {
+        const target = clamped.find((c) => c.id === currentClaims[i].id);
+        if (!target) {
+          const { error } = await client.from("bill_claims").delete().eq("id", currentClaims[i].id);
+          if (error) throw new Error(`Supabase delete claim: ${error.message}`);
+        } else {
+          const { error } = await client
+            .from("bill_claims")
+            .update({ qty_claimed: target.qtyClaimed })
+            .eq("id", target.id);
+          if (error) throw new Error(`Supabase clamp claim: ${error.message}`);
+        }
+      }
     }
   }
 }

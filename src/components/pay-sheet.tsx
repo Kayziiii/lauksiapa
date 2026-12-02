@@ -212,10 +212,16 @@ export function PaySheet({
                 <Button
                   className="h-12 bg-settled text-base font-semibold text-white hover:bg-settled/85"
                   aria-pressed={myBreakdown.isPaid}
+                  disabled={!myBreakdown.isPaid && myBreakdown.totalSen <= 0}
                   onClick={onPaid}
                 >
                   <Check /> {myBreakdown.isPaid ? "Dah Bayar (tap untuk buang)" : "Saya Dah Bayar"}
                 </Button>
+                {!myBreakdown.isPaid && myBreakdown.totalSen <= 0 && (
+                  <p role="note" className="text-center text-xs text-muted-foreground">
+                    Tanda lauk kau dulu sebelum tanda Dah Bayar.
+                  </p>
+                )}
               </>
             )}
 
